@@ -30,10 +30,17 @@ function secretStore(initial) {
 /** Fake cloud: routes match on the pathname, and every call is recorded. */
 function cloud(routes) {
   const calls = [];
+  const requests = [];
   return {
     calls,
+    requests,
     async getJson(url, options) {
       calls.push(url);
+      requests.push({
+        url,
+        method: (options && options.method) || 'GET',
+        body: options && options.body !== undefined && options.body !== null ? String(options.body) : null,
+      });
       const route = routes.find((entry) => url.includes(entry.match));
       if (!route) return { ok: false, status: 404, error: `HTTP 404 from ${url}`, json: null };
       if (typeof route.status === 'number' && route.status !== 200) {
@@ -284,4 +291,80 @@ test('a rate limit while saving does not mark the token rejected', async () => {
   assert.match(saved.verification, /HTTP 429/);
   // A 429 says nothing about the token, so no verdict is recorded.
   assert.equal(state.ui.givenergyKeyVerification, undefined);
+});
+
+test('a schedule is checked before the cloud is asked anything', async () => {
+  const http = cloud([{ match: '/communication-device', json: account().devices }]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+  await assert.rejects(
+    () => client.savePreset('timed-charge', { enabled: true, slots: [{ start_time: '25:00', end_time: '04:30', percent_limit: 100 }] }),
+    /HH:MM/
+  );
+  await assert.rejects(
+    () => client.savePreset('timed-charge', { enabled: true, slots: [{ start_time: '01:00', end_time: '01:00', percent_limit: 100 }] }),
+    /same time/
+  );
+  await assert.rejects(
+    () => client.savePreset('timed-charge', { enabled: true, slots: [{ start_time: '01:00', end_time: '04:30', percent_limit: 150 }] }),
+    /between 4 and 100/
+  );
+  await assert.rejects(() => client.savePreset('unknown-schedule', { enabled: true, slots: [] }), /Unknown schedule/);
+  assert.equal(http.calls.length, 0);
+});
+
+test('a saved schedule posts its enabled slots to the inverter preset', async () => {
+  const http = cloud([
+    { match: '/presets/timed-charge', json: { data: { name: 'Timed Charge', value: { enabled: true, slots: [] } } } },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+  const slots = [{ start_time: '00:30', end_time: '04:30', percent_limit: 80 }];
+  const result = await client.savePreset('timed-charge', { enabled: true, slots });
+  assert.equal(result.enabled, true);
+  assert.equal(result.slots.length, 1);
+
+  const post = http.requests.find((entry) => entry.method === 'POST');
+  assert.match(post.url, /\/inverter\/SA1234\/presets\/timed-charge$/);
+  assert.deepEqual(JSON.parse(post.body), { enabled: true, slots });
+});
+
+test('an EV command is checked and only the allowlist is accepted', async () => {
+  const http = cloud([
+    { match: '/commands/start-charge', json: { data: { success: true, message: 'Charge started' } } },
+    { match: '/ev-charger', json: { data: [{ uuid: 'ev-1', status: 'charging' }] } },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+
+  await assert.rejects(() => client.evCommand('unlock-cable'), /Unknown EV command/);
+  await assert.rejects(() => client.evCommand('adjust-charge-power-limit', { limit: 40 }), /between 6 and 32/);
+  await assert.rejects(() => client.evCommand('set-session-energy-limit', { limit: 0 }), /between 0.1 and 250/);
+  assert.equal(http.calls.length, 0);
+
+  const result = await client.evCommand('start-charge');
+  assert.equal(result.message, 'Charge started');
+  const post = http.requests.find((entry) => entry.method === 'POST');
+  assert.match(post.url, /\/ev-charger\/ev-1\/commands\/start-charge$/);
+});
+
+test('solar charging writes setting 106 as 2 or 0', async () => {
+  const http = cloud([
+    { match: '/settings/106/write', json: { data: { success: true } } },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+
+  await client.setSolarCharging(true);
+  await client.setSolarCharging(false);
+  const writes = http.requests.filter((entry) => entry.method === 'POST');
+  assert.equal(writes.length, 2);
+  assert.match(writes[0].url, /\/inverter\/SA1234\/settings\/106\/write$/);
+  assert.deepEqual(JSON.parse(writes[0].body), { value: 2 });
+  assert.deepEqual(JSON.parse(writes[1].body), { value: 0 });
+});
+
+test('control says what to do without a token', async () => {
+  const client = createGivEnergyClient({ secrets: secretStore(), http: cloud([]), log: () => {}, local: noLocal });
+  await assert.rejects(() => client.controlState(), /paste it in this view/);
+  await assert.rejects(() => client.savePreset('timed-charge', { enabled: true, slots: [] }), /paste it in this view/);
+  await assert.rejects(() => client.evCommand('start-charge'), /paste it in this view/);
 });

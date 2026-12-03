@@ -285,6 +285,234 @@ function createGivEnergyClient(options) {
     };
   }
 
+  /* ----------------------------------------------------- control (writes)
+     GivEnergy only exposes control through the cloud, so every write needs
+     the token. The local register block stays read-only: a wrong local write
+     can leave an inverter misconfigured, and this app will not risk it blind. */
+  const PRESET_IDS = ['timed-charge', 'timed-discharge', 'timed-export'];
+  const SLOT_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const CONTROL_CACHE_MS = 2 * 60 * 1000;
+  let controlCache = { at: 0, state: null };
+
+  /** POST as the cloud's settings API expects: JSON in, JSON out. */
+  function post(key, pathname, body) {
+    const url = `${API_BASE}${pathname}`;
+    return http
+      .getJson(url, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${key}`,
+          accept: 'application/json',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body || {}),
+        timeoutMs: REQUEST_TIMEOUT_MS,
+      })
+      .then((response) => ({ url, ok: Boolean(response.ok), status: response.status, json: response.json, error: response.error }));
+  }
+
+  function requireRange(value, min, max, label) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number < min || number > max) {
+      throw new Error(`${label} must be between ${min} and ${max}.`);
+    }
+    return number;
+  }
+
+  /** Slots are checked here, not by the inverter: a bad time or limit must
+      never reach the hardware. */
+  function normaliseSlots(rawSlots) {
+    if (rawSlots !== undefined && rawSlots !== null && !Array.isArray(rawSlots)) {
+      throw new Error('A schedule takes a list of slots.');
+    }
+    const slots = Array.isArray(rawSlots) ? rawSlots : [];
+    if (slots.length > 10) throw new Error('A schedule takes at most 10 slots.');
+    return slots.map((slot, index) => {
+      const start = String((slot && slot.start_time) || '').trim();
+      const end = String((slot && slot.end_time) || '').trim();
+      if (!SLOT_TIME.test(start) || !SLOT_TIME.test(end)) {
+        throw new Error(`Slot ${index + 1} needs a start and an end time as HH:MM.`);
+      }
+      if (start === end) throw new Error(`Slot ${index + 1} starts and ends at the same time.`);
+      return {
+        start_time: start,
+        end_time: end,
+        percent_limit: Math.round(
+          requireRange(slot && slot.percent_limit, 4, 100, `Slot ${index + 1} battery limit (%)`)
+        ),
+      };
+    });
+  }
+
+  function requireKey() {
+    const key = apiKey();
+    if (!key) throw new Error('Control needs the GivEnergy token: paste it in this view and press Save key.');
+    return key;
+  }
+
+  async function readPreset(key, serial, presetId) {
+    const reply = await get(key, `/inverter/${encodeURIComponent(serial)}/presets/${presetId}`);
+    if (!reply.ok || !reply.json || !reply.json.data) {
+      return { presetId, error: describeFailure(reply) };
+    }
+    const raw = reply.json.data.value || reply.json.data;
+    return {
+      presetId,
+      name: reply.json.data.name || presetId,
+      enabled: Boolean(raw && raw.enabled),
+      slots: (Array.isArray(raw && raw.slots) ? raw.slots : []).map((slot) => ({
+        start_time: String(slot.start_time || ''),
+        end_time: String(slot.end_time || ''),
+        percent_limit: finite(slot.percent_limit),
+      })),
+    };
+  }
+
+  async function readSolarCharging(key, serial) {
+    const reply = await get(key, `/inverter/${encodeURIComponent(serial)}/settings/106/read`);
+    if (!reply.ok || !reply.json || !reply.json.data) return { error: describeFailure(reply) };
+    return { enabled: finite(reply.json.data.value) === 2 };
+  }
+
+  async function readEvControl(key) {
+    const list = await get(key, '/ev-charger');
+    if (!list.ok || !list.json || !Array.isArray(list.json.data) || !list.json.data.length) {
+      return { error: describeFailure(list) };
+    }
+    const charger = list.json.data[0];
+    if (!charger || !charger.uuid) return { error: 'No EV charger on this account, or it reports no uuid.' };
+    const uuid = charger.uuid;
+    const commands = `/ev-charger/${encodeURIComponent(uuid)}/commands`;
+    const plugAndGo = await get(key, `${commands}/set-plug-and-go`);
+    const powerLimit = await get(key, `${commands}/adjust-charge-power-limit`);
+    const sessionLimit = await get(key, `${commands}/set-session-energy-limit`);
+    const payload = (reply) => (reply.ok && reply.json && reply.json.data !== undefined ? reply.json.data : null);
+    const plugData = payload(plugAndGo);
+    const powerData = payload(powerLimit);
+    const sessionData = payload(sessionLimit);
+    const limitsOf = (data) =>
+      data && typeof data === 'object'
+        ? {
+            min: finite(data.min),
+            max: finite(data.max),
+            value: finite(data.value),
+            unit: data.unit || '',
+          }
+        : null;
+    return {
+      uuid,
+      status: mapEVChargerStatus(charger.status),
+      plugAndGo:
+        typeof plugData === 'boolean'
+          ? plugData
+          : plugData && typeof plugData.enabled === 'boolean'
+            ? plugData.enabled
+            : null,
+      powerLimit: limitsOf(powerData),
+      sessionLimit: limitsOf(sessionData),
+      plugError: plugAndGo.ok ? null : describeFailure(plugAndGo),
+      powerError: powerLimit.ok ? null : describeFailure(powerLimit),
+      sessionError: sessionLimit.ok ? null : describeFailure(sessionLimit),
+    };
+  }
+
+  /** Everything the control panel shows: read on demand only, because each
+      value costs a cloud request against the same rate limit. */
+  async function controlState() {
+    const key = requireKey();
+    if (controlCache.state && Date.now() - controlCache.at < CONTROL_CACHE_MS) {
+      return Object.assign({ ok: true, cached: true }, controlCache.state);
+    }
+    const account = await resolveAccount(key);
+    if (!account.ok) throw new Error(account.error);
+    const presets = [];
+    for (const presetId of PRESET_IDS) presets.push(await readPreset(key, account.serial, presetId));
+    const solar = await readSolarCharging(key, account.serial);
+    const ev = await readEvControl(key);
+    const state = {
+      fetchedAt: new Date().toISOString(),
+      serial: account.serial,
+      solarCharging: solar,
+      presets,
+      ev,
+    };
+    controlCache = { at: Date.now(), state };
+    return Object.assign({ ok: true, cached: false }, state);
+  }
+
+  /** Save a timed charge, discharge or export schedule. */
+  async function savePreset(presetId, settings) {
+    if (!PRESET_IDS.includes(presetId)) {
+      throw new Error(`Unknown schedule "${presetId}". Pick timed-charge, timed-discharge or timed-export.`);
+    }
+    const enabled = Boolean(settings && settings.enabled);
+    /* Check the slots before touching the network: a bad value must not reach
+       the inverter. */
+    const slots = normaliseSlots(settings && settings.slots);
+    const key = requireKey();
+    const account = await resolveAccount(key);
+    if (!account.ok) throw new Error(account.error);
+    const reply = await post(
+      key,
+      `/inverter/${encodeURIComponent(account.serial)}/presets/${presetId}`,
+      { enabled, slots }
+    );
+    controlCache = { at: 0, state: null };
+    if (!reply.ok) throw new Error(describeFailure(reply));
+    log(`givenergy: saved ${presetId} (${enabled ? 'enabled' : 'disabled'}, ${slots.length} slots)`);
+    return { ok: true, presetId, enabled, slots };
+  }
+
+  /** Setting 106 is solar charging: 2 on, 0 off. */
+  async function setSolarCharging(enabled) {
+    const key = requireKey();
+    const account = await resolveAccount(key);
+    if (!account.ok) throw new Error(account.error);
+    const reply = await post(key, `/inverter/${encodeURIComponent(account.serial)}/settings/106/write`, {
+      value: enabled ? 2 : 0,
+    });
+    controlCache = { at: 0, state: null };
+    if (!reply.ok) throw new Error(describeFailure(reply));
+    log(`givenergy: solar charging ${enabled ? 'on' : 'off'}`);
+    return { ok: true, enabled: Boolean(enabled) };
+  }
+
+  /* Only the commands this app offers, with their values checked first. */
+  const EV_COMMANDS = {
+    'start-charge': () => ({}),
+    'stop-charge': () => ({}),
+    'set-plug-and-go': (data) => ({ enabled: Boolean(data && data.enabled) }),
+    'adjust-charge-power-limit': (data) => ({
+      limit: requireRange(data && data.limit, 6, 32, 'EV charge power limit (A)'),
+    }),
+    'set-session-energy-limit': (data) => ({
+      limit: requireRange(data && data.limit, 0.1, 250, 'EV session energy limit (kWh)'),
+    }),
+  };
+
+  async function evCommand(command, data) {
+    const build = EV_COMMANDS[command];
+    if (!build) throw new Error(`Unknown EV command "${command}".`);
+    const body = build(data);
+    const key = requireKey();
+    const list = await get(key, '/ev-charger');
+    if (!list.ok || !list.json || !Array.isArray(list.json.data) || !list.json.data.length) {
+      throw new Error(describeFailure(list));
+    }
+    const charger = list.json.data[0];
+    if (!charger || !charger.uuid) throw new Error('No EV charger on this account.');
+    const reply = await post(key, `/ev-charger/${encodeURIComponent(charger.uuid)}/commands/${command}`, body);
+    controlCache = { at: 0, state: null };
+    if (!reply.ok) throw new Error(describeFailure(reply));
+    /* A 200 can still carry {"success": false}: do not report that as done. */
+    const answer = reply.json && reply.json.data;
+    if (answer && answer.success === false) {
+      throw new Error(answer.message || `GivEnergy did not accept ${command}.`);
+    }
+    log(`givenergy: ev ${command} accepted`);
+    return { ok: true, command, message: (answer && answer.message) || 'Command accepted.' };
+  }
+
   async function read() {
     const fetchedAt = new Date().toISOString();
 
@@ -502,7 +730,18 @@ function createGivEnergyClient(options) {
     return { ok: true, removed, configured: Boolean(apiKey()) };
   }
 
-  return { id: 'givenergy', keyStatus, saveKey, verifyKey, clearKey, read };
+  return {
+    id: 'givenergy',
+    keyStatus,
+    saveKey,
+    verifyKey,
+    clearKey,
+    read,
+    controlState,
+    savePreset,
+    setSolarCharging,
+    evCommand,
+  };
 }
 
 module.exports = { createGivEnergyClient, mapEVChargerStatus, API_BASE, SECRET_ID };

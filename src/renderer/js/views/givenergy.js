@@ -1,5 +1,7 @@
-/* GivEnergy cloud: live solar, battery, grid and EV charger readings.
-   Read-only by design — this view never sends a control command. */
+/* GivEnergy: live solar, battery, grid and EV charger readings, plus
+   control of the timed charge/export schedules, solar charging and the EV
+   charger. Readings come from the local inverter first; control writes go
+   through the GivEnergy cloud, the only transport that can change settings. */
 import { h, clear, timeAgo } from '../util.js';
 import { App } from '../state.js';
 import { api } from '../api.js';
@@ -51,6 +53,18 @@ export function render(host, app) {
   const keyPanel = h('div', { class: 'panel' });
   const localPanel = h('div', { class: 'panel' });
   const dataPanel = h('div', { class: 'panel' });
+  const controlPanel = h('div', { class: 'panel' });
+  const SCHEDULES = [
+    { id: 'timed-charge', label: 'Timed charge' },
+    { id: 'timed-discharge', label: 'Timed discharge' },
+    { id: 'timed-export', label: 'Timed export' },
+  ];
+  const scheduleDrafts = {};
+  let draftSolar = null;
+  let draftEv = { plugAndGo: null, powerLimit: '', sessionLimit: '' };
+  let controlState = null;
+  let controlLoading = false;
+  let controlError = '';
   const refreshButton = h('button', { class: 'primary', onclick: () => refresh(true) }, 'Refresh now');
   const keyInput = h('input', {
     type: 'password',
@@ -374,10 +388,353 @@ export function render(host, app) {
     );
   }
 
+  function scheduleLabel(presetId) {
+    const schedule = SCHEDULES.find((entry) => entry.id === presetId);
+    return schedule ? schedule.label : presetId;
+  }
+
+  function seedControlDrafts() {
+    for (const schedule of SCHEDULES) {
+      const preset = ((controlState && controlState.presets) || []).find((entry) => entry.presetId === schedule.id);
+      scheduleDrafts[schedule.id] = {
+        error: preset && preset.error ? preset.error : null,
+        enabled: Boolean(preset && preset.enabled),
+        slots: ((preset && Array.isArray(preset.slots) ? preset.slots : []) || []).map((slot) => ({
+          start_time: slot.start_time || '',
+          end_time: slot.end_time || '',
+          percent_limit: slot.percent_limit === null || slot.percent_limit === undefined ? 100 : slot.percent_limit,
+        })),
+      };
+    }
+    const solar = controlState && controlState.solarCharging;
+    draftSolar = solar && !solar.error ? Boolean(solar.enabled) : null;
+    const ev = (controlState && controlState.ev) || {};
+    draftEv = {
+      plugAndGo: typeof ev.plugAndGo === 'boolean' ? ev.plugAndGo : null,
+      powerLimit:
+        ev.powerLimit && ev.powerLimit.value !== null && ev.powerLimit.value !== undefined
+          ? String(ev.powerLimit.value)
+          : '',
+      sessionLimit:
+        ev.sessionLimit && ev.sessionLimit.value !== null && ev.sessionLimit.value !== undefined
+          ? String(ev.sessionLimit.value)
+          : '',
+    };
+  }
+
+  async function loadControl() {
+    if (controlLoading) return;
+    controlLoading = true;
+    controlError = '';
+    drawControlPanel('Reading the schedules and the charger from the cloud…');
+    try {
+      controlState = await api.givenergy.controlState();
+      seedControlDrafts();
+    } catch (error) {
+      controlState = null;
+      controlError = error.message;
+    } finally {
+      controlLoading = false;
+      if (!disposed) drawControlPanel();
+    }
+  }
+
+  async function saveSchedule(presetId) {
+    const draft = scheduleDrafts[presetId];
+    if (!draft) return;
+    const confirmed = await confirmDialog(
+      `Write the ${scheduleLabel(presetId).toLowerCase()} schedule to the inverter now? The inverter applies it immediately.`
+    );
+    if (!confirmed) return;
+    try {
+      const result = await api.givenergy.savePreset(presetId, { enabled: draft.enabled, slots: draft.slots });
+      toast(`${scheduleLabel(presetId)} saved (${result.slots.length} slot${result.slots.length === 1 ? '' : 's'})`, 'ok');
+      await loadControl();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  async function setSolar(enabled) {
+    try {
+      await api.givenergy.setSolarCharging(enabled);
+      toast(`Solar charging ${enabled ? 'on' : 'off'}`, 'ok');
+      await loadControl();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  async function evAction(command, data, question) {
+    const confirmed = await confirmDialog(question);
+    if (!confirmed) return;
+    try {
+      const result = await api.givenergy.evCommand(command, data);
+      toast(result.message || 'Command accepted', 'ok');
+      await loadControl();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  function solarBlock() {
+    return h(
+      'label',
+      { class: 'widget-actions' },
+      h('span', { class: 'hint' }, 'Solar charging'),
+      h('input', {
+        type: 'checkbox',
+        checked: draftSolar === true,
+        disabled: draftSolar === null,
+        onchange: () => {
+          void setSolar(!(draftSolar === true));
+        },
+      }),
+      h('span', { class: 'hint' }, draftSolar === null ? 'not read' : draftSolar ? 'on' : 'off')
+    );
+  }
+
+  function scheduleBlock(schedule) {
+    const draft = scheduleDrafts[schedule.id];
+    if (!draft) return null;
+    const slotRow = (slot, index) =>
+      h(
+        'div',
+        { class: 'widget-actions', style: { 'margin-left': '0' } },
+        h('input', {
+          type: 'time',
+          value: slot.start_time,
+          style: { width: '110px' },
+          onchange: (event) => {
+            slot.start_time = event.target.value;
+          },
+        }),
+        h('span', { class: 'hint' }, 'to'),
+        h('input', {
+          type: 'time',
+          value: slot.end_time,
+          style: { width: '110px' },
+          onchange: (event) => {
+            slot.end_time = event.target.value;
+          },
+        }),
+        h('input', {
+          type: 'number',
+          min: 4,
+          max: 100,
+          step: 1,
+          value: slot.percent_limit,
+          style: { width: '76px' },
+          onchange: (event) => {
+            slot.percent_limit = Number(event.target.value);
+          },
+        }),
+        h('span', { class: 'hint' }, '% battery'),
+        h(
+          'button',
+          {
+            class: 'ghost',
+            onclick: () => {
+              draft.slots.splice(index, 1);
+              drawControlPanel();
+            },
+          },
+          'Remove'
+        )
+      );
+
+    return h(
+      'div',
+      { class: 'stack' },
+      h(
+        'div',
+        { class: 'widget-actions' },
+        h(
+          'label',
+          { class: 'hint' },
+          h('input', {
+            type: 'checkbox',
+            checked: draft.enabled,
+            onchange: (event) => {
+              draft.enabled = event.target.checked;
+            },
+          }),
+          ' enabled'
+        ),
+        h(
+          'button',
+          {
+            class: 'ghost',
+            disabled: draft.slots.length >= 10,
+            onclick: () => {
+              draft.slots.push({ start_time: '00:30', end_time: '04:30', percent_limit: 100 });
+              drawControlPanel();
+            },
+          },
+          'Add slot'
+        ),
+        h('button', { class: 'primary', onclick: () => saveSchedule(schedule.id) }, 'Save schedule')
+      ),
+      draft.error ? h('div', { class: 'hint' }, draft.error) : null,
+      ...draft.slots.map(slotRow),
+      draft.slots.length ? null : h('div', { class: 'hint' }, 'No slots — saving an empty schedule leaves it disabled.')
+    );
+  }
+
+  function evBlock() {
+    const ev = (controlState && controlState.ev) || {};
+    if (ev.error) return h('div', { class: 'hint' }, `EV charger: ${ev.error}`);
+    return h(
+      'section',
+      { class: 'stack' },
+      h('h3', null, 'EV charger'),
+      h(
+        'div',
+        { class: 'widget-actions' },
+        h('span', { class: 'badge ok' }, ev.status || 'connected'),
+        h(
+          'button',
+          { class: 'primary', onclick: () => evAction('start-charge', {}, 'Start charging the car now?') },
+          'Start charge'
+        ),
+        h('button', { class: 'danger', onclick: () => evAction('stop-charge', {}, 'Stop charging the car now?') }, 'Stop charge')
+      ),
+      h(
+        'label',
+        { class: 'hint' },
+        h('input', {
+          type: 'checkbox',
+          checked: draftEv.plugAndGo === true,
+          disabled: draftEv.plugAndGo === null,
+          onchange: (event) => {
+            const next = event.target.checked;
+            void evAction('set-plug-and-go', { enabled: next }, `Turn Plug & Go ${next ? 'on' : 'off'}?`);
+          },
+        }),
+        ` Plug & Go${draftEv.plugAndGo === null ? ' (not read)' : draftEv.plugAndGo ? ' (on)' : ' (off)'}`
+      ),
+      h(
+        'div',
+        { class: 'widget-actions' },
+        h('span', { class: 'hint' }, 'Power limit (A)'),
+        h('input', {
+          type: 'number',
+          min: 6,
+          max: 32,
+          step: 1,
+          value: draftEv.powerLimit,
+          placeholder: ev.powerLimit ? `${ev.powerLimit.min}–${ev.powerLimit.max}` : '6–32',
+          style: { width: '78px' },
+          onchange: (event) => {
+            draftEv.powerLimit = event.target.value;
+          },
+        }),
+        h(
+          'button',
+          {
+            class: 'ghost',
+            disabled: !draftEv.powerLimit,
+            onclick: () =>
+              evAction(
+                'adjust-charge-power-limit',
+                { limit: Number(draftEv.powerLimit) },
+                'Set the charger power limit now?'
+              ),
+          },
+          'Apply'
+        ),
+        h('span', { class: 'hint' }, 'Session limit (kWh)'),
+        h('input', {
+          type: 'number',
+          min: 0.1,
+          max: 250,
+          step: 0.1,
+          value: draftEv.sessionLimit,
+          placeholder: ev.sessionLimit ? `${ev.sessionLimit.min}–${ev.sessionLimit.max}` : '0.1–250',
+          style: { width: '92px' },
+          onchange: (event) => {
+            draftEv.sessionLimit = event.target.value;
+          },
+        }),
+        h(
+          'button',
+          {
+            class: 'ghost',
+            disabled: !draftEv.sessionLimit,
+            onclick: () =>
+              evAction(
+                'set-session-energy-limit',
+                { limit: Number(draftEv.sessionLimit) },
+                'Set the session energy limit now?'
+              ),
+          },
+          'Apply'
+        )
+      ),
+      ev.powerError || ev.sessionError || ev.plugError
+        ? h('div', { class: 'hint' }, ev.powerError || ev.sessionError || ev.plugError)
+        : null
+    );
+  }
+
+  function drawControlPanel(message) {
+    clear(controlPanel);
+    const configured = Boolean(keyState && keyState.configured);
+    const head = h(
+      'div',
+      { class: 'panel-head' },
+      h('h2', null, 'Control'),
+      h('span', { class: 'badge warn' }, 'cloud only')
+    );
+    const body = h(
+      'div',
+      { class: 'panel-body stack' },
+      h(
+        'div',
+        { class: 'hint' },
+        message ||
+          'Writes go through api.givenergy.cloud; the readings above stay on the local inverter. Load the current settings before editing them.'
+      )
+    );
+    const load = h('button', { class: 'ghost', onclick: () => loadControl() }, controlState ? 'Reload from the cloud' : 'Load current settings');
+
+    if (!configured) {
+      body.append(
+        h(
+          'div',
+          { class: 'hint' },
+          'Control needs the GivEnergy token: paste it in the cloud account panel and press Save key. The local inverter stays read-only.'
+        ),
+        load
+      );
+      controlPanel.append(head, body);
+      return;
+    }
+
+    if (!controlState) {
+      body.append(load);
+      if (controlError) body.append(h('div', { class: 'widget-error' }, controlError));
+      controlPanel.append(head, body);
+      return;
+    }
+
+    body.append(
+      h('div', { class: 'hint' }, `Read ${timeAgo(controlState.fetchedAt)}${controlState.cached ? ' (cached)' : ''}`),
+      solarBlock(),
+      ...SCHEDULES.map((schedule) =>
+        h('section', { class: 'stack' }, h('h3', null, schedule.label), scheduleBlock(schedule))
+      ),
+      evBlock(),
+      load
+    );
+    controlPanel.append(head, body);
+  }
+
   function draw() {
     drawKeyPanel();
     drawLocalPanel();
     drawDataPanel();
+    drawControlPanel();
   }
 
   host.replaceChildren(
@@ -391,14 +748,15 @@ export function render(host, app) {
         h(
           'div',
           { class: 'page-sub' },
-          'Cloud readings for your inverter, battery, grid and EV charger — the same accounts and thresholds as HeliosControl'
+          'Live readings for your inverter, battery, grid and EV charger, plus control of the charge and export schedules, solar charging and the EV charger'
         )
       ),
       h('div', { class: 'widget-actions' }, statusHint, refreshButton)
     ),
     localPanel,
     keyPanel,
-    dataPanel
+    dataPanel,
+    controlPanel
   );
 
   draw();

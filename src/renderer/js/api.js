@@ -130,6 +130,10 @@ export const api = {
     saveKey: (apiKey) => call(bridge.givenergy.saveKey(apiKey)),
     verifyKey: () => call(bridge.givenergy.verifyKey()),
     clearKey: () => call(bridge.givenergy.clearKey()),
+    controlState: () => call(bridge.givenergy.controlState()),
+    savePreset: (presetId, settings) => call(bridge.givenergy.savePreset(presetId, settings)),
+    setSolarCharging: (enabled) => call(bridge.givenergy.setSolarCharging(enabled)),
+    evCommand: (command, data) => call(bridge.givenergy.evCommand(command, data)),
   },
   recovery: {
     list: () => call(bridge.recovery.list()),

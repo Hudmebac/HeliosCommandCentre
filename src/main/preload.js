@@ -137,6 +137,10 @@ contextBridge.exposeInMainWorld('helios', {
     saveKey: (apiKey) => call('helios:givenergy:key:save', { apiKey }),
     verifyKey: () => call('helios:givenergy:key:verify'),
     clearKey: () => call('helios:givenergy:key:clear'),
+    controlState: () => call('helios:givenergy:control:state'),
+    savePreset: (presetId, settings) => call('helios:givenergy:preset:save', { presetId, settings }),
+    setSolarCharging: (enabled) => call('helios:givenergy:solar:set', { enabled }),
+    evCommand: (command, data) => call('helios:givenergy:ev:command', { command, data }),
   },
 
   recovery: {
