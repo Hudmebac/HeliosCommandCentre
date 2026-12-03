@@ -139,10 +139,18 @@ export function render(host, app) {
   const tariffHost = h('div', { class: 'stack' });
   const tabBar = h('div', { class: 'tabs' });
   const tabWraps = {};
-  const TABS = ['live', 'control', 'ev', 'tariff', 'cloud'];
-  const TAB_LABELS = { live: 'Live', control: 'Schedule', ev: 'EV charger', tariff: 'Tariff', cloud: 'Cloud account' };
-  let activeTab =
-    App.state.ui && TABS.includes(App.state.ui.givenergyTab) ? App.state.ui.givenergyTab : 'live';
+  const TABS = ['energy', 'local', 'control', 'ev', 'tariff', 'cloud'];
+  const TAB_LABELS = {
+    energy: 'Energy',
+    local: 'Local',
+    control: 'Schedule',
+    ev: 'EV charger',
+    tariff: 'Tariff',
+    cloud: 'Cloud account',
+  };
+  const savedTab = App.state.ui && App.state.ui.givenergyTab;
+  /* The readings had their own Live tab before this one: keep the choice. */
+  let activeTab = TABS.includes(savedTab) ? savedTab : 'energy';
   const SCHEDULES = [
     { id: 'timed-charge', label: 'Timed charge' },
     { id: 'timed-discharge', label: 'Timed discharge' },
@@ -372,34 +380,63 @@ export function render(host, app) {
           )
     );
 
+    const energy = (value) =>
+      value === null || value === undefined || value === '' ? '—' : `${value} kWh`;
+    const tiles = (...entries) =>
+      h(
+        'div',
+        { class: 'stats' },
+        ...entries.map(([label, value, note]) =>
+          h(
+            'div',
+            { class: 'stat' },
+            h('span', { class: 'stat-label' }, label),
+            h('span', { class: 'stat-value' }, value),
+            h('span', { class: 'stat-note' }, note)
+          )
+        )
+      );
     const totals = h(
       'div',
       { class: 'grid-2', style: { 'margin-top': '14px' } },
       h(
         'div',
         { class: 'panel' },
-        h('div', { class: 'panel-head' }, h('h2', null, 'Today')),
         h(
           'div',
-          { class: 'panel-body stack' },
-          kv('Solar', today.solar, 'kWh'),
-          kv('Consumption', today.consumption, 'kWh'),
-          kv('Grid import', today.gridImport, 'kWh'),
-          kv('Grid export', today.gridExport, 'kWh')
+          { class: 'panel-head' },
+          h('h2', null, 'Today'),
+          h('span', { class: 'hint' }, 'since midnight')
+        ),
+        h(
+          'div',
+          { class: 'panel-body' },
+          tiles(
+            ['Solar', energy(today.solar), 'generated'],
+            ['Consumption', energy(today.consumption), 'used'],
+            ['Grid import', energy(today.gridImport), 'bought'],
+            ['Grid export', energy(today.gridExport), 'sold']
+          )
         )
       ),
       h(
         'div',
         { class: 'panel' },
-        h('div', { class: 'panel-head' }, h('h2', null, 'System')),
         h(
           'div',
-          { class: 'panel-body stack' },
-          kv('Inverter', reading.inverter.serial, ''),
-          kv('Battery charge', today.batteryCharge, 'kWh'),
-          kv('Battery discharge', today.batteryDischarge, 'kWh'),
-          kv('AC charge', today.acCharge === undefined ? today.evCharge : today.acCharge, 'kWh'),
-          kv('Reported by API', reading.apiTime, '')
+          { class: 'panel-head' },
+          h('h2', null, 'System'),
+          h('span', { class: 'hint' }, reading.apiTime ? `reported ${reading.apiTime}` : 'read-only')
+        ),
+        h(
+          'div',
+          { class: 'panel-body' },
+          tiles(
+            ['Inverter', reading.inverter.serial || '—', reading.source === 'local modbus' ? 'modbus' : 'cloud'],
+            ['Battery charge', energy(today.batteryCharge), 'today'],
+            ['Battery discharge', energy(today.batteryDischarge), 'today'],
+            ['AC charge', energy(today.acCharge === undefined ? today.evCharge : today.acCharge), 'today']
+          )
         )
       )
     );
@@ -407,9 +444,20 @@ export function render(host, app) {
     const alerts = (reading.alerts || []).map((alert) =>
       h(
         'div',
-        { class: 'kv' },
-        h('span', { class: `badge ${alert.severity === 'critical' ? 'bad' : 'warn'}` }, alert.severity),
-        h('span', null, alert.message)
+        {
+          class: 'widget-actions',
+          style: {
+            'align-items': 'center',
+            gap: '10px',
+            padding: '10px 12px',
+            border: '1px solid var(--border)',
+            'border-left': `3px solid ${alert.severity === 'critical' ? '#ef4444' : '#f59e0b'}`,
+            'border-radius': 'calc(var(--radius) - 2px)',
+            background: 'color-mix(in srgb, var(--panel-alt) 45%, transparent)',
+          },
+        },
+        h('span', { class: `badge ${alert.severity === 'critical' ? 'offline' : 'warn'}` }, alert.severity),
+        h('span', { class: 'hint', style: { 'font-size': '12px' } }, alert.message)
       )
     );
 
@@ -1761,7 +1809,8 @@ export function render(host, app) {
     }
   }
 
-  tabWraps.live = h('div', { class: 'stack' }, localPanel, dataPanel);
+  tabWraps.energy = h('div', { class: 'stack' }, dataPanel);
+  tabWraps.local = h('div', { class: 'stack' }, localPanel);
   tabWraps.control = h('div', { class: 'stack' }, controlPanel);
   tabWraps.ev = h('div', { class: 'stack' }, evPanel);
   tabWraps.tariff = h('div', { class: 'stack' }, tariffHost);
@@ -1791,13 +1840,14 @@ export function render(host, app) {
         h(
           'div',
           { class: 'page-sub' },
-          'Live over the LAN, the timed slots and the battery options, the EV charger, the tariff cost and the cloud account — nothing that needs a token sits above the cloud line'
+          'Energy reads the inverter over the LAN; Local writes it; the timed slots, the EV charger, the tariff and the cloud account follow — nothing that needs a token sits above the cloud line'
         )
       ),
       h('div', { class: 'widget-actions' }, statusHint, refreshButton)
     ),
     tabBar,
-    tabWraps.live,
+    tabWraps.energy,
+    tabWraps.local,
     tabWraps.control,
     tabWraps.ev,
     tabWraps.tariff,
