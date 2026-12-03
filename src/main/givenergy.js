@@ -863,6 +863,39 @@ function createGivEnergyClient(options) {
     return { ok: true, written };
   }
 
+  /** Publish the managed charge slot, reserve and cutoff to the GivEnergy
+      portal itself: the same preset and settings writes the portal's pages
+      make. Every value is checked before the first write, and each write
+      counts against the token's 48 calls a day. */
+  async function publishSettings(values) {
+    const start = String((values && values.start) || '').trim();
+    const end = String((values && values.end) || '').trim();
+    if (!SLOT_TIME.test(start) || !SLOT_TIME.test(end)) {
+      throw new Error('A slot needs a start and an end time as HH:MM.');
+    }
+    if (start === end) throw new Error('The slot starts and ends at the same time.');
+    const target = Math.round(requireRange(values && values.targetSoc, 4, 100, 'Charge target SOC (%)'));
+    const reserve = Math.round(requireRange(values && values.reserve, 4, 100, 'Battery reserve (%)'));
+    const cutoff = Math.round(requireRange(values && values.cutoff, 4, 100, 'Battery cutoff (%)'));
+    if (reserve > cutoff) {
+      throw new Error(
+        `The operating range is wrong: reserve (${reserve}%) is above cutoff (${cutoff}%). Set reserve at or below cutoff.`
+      );
+    }
+    /* Both writers validate again, so nothing reaches the cloud on a typo. */
+    const slot = await savePreset('timed-charge', {
+      enabled: Boolean(values && values.enabled),
+      slots: [{ start_time: start, end_time: end, percent_limit: target }],
+    });
+    const battery = await saveBatteryOptions({ reserve, cutoff });
+    log(`givenergy: published slot 1 and the operating range to the portal`);
+    return {
+      ok: true,
+      written: ['Timed charge slot 1', ...battery.written.map((entry) => entry.field)],
+      slot,
+    };
+  }
+
   async function read() {
     const fetchedAt = new Date().toISOString();
 
@@ -1097,6 +1130,7 @@ function createGivEnergyClient(options) {
     enableLocalControl,
     localSaveCharge,
     localSaveBattery,
+    publishSettings,
   };
 }
 

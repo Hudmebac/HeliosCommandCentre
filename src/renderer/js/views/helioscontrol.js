@@ -92,7 +92,11 @@ export function render(host, app) {
         'div',
         null,
         h('h1', { class: 'page-title' }, 'Helios Control'),
-        h('div', { class: 'page-sub' }, 'The GivEnergy web app, running in this console — same account, its own session')
+        h(
+          'div',
+          { class: 'page-sub' },
+          'The separate GivEnergy web app on this PC, embedded here — not this console’s own controls; use GivEnergy for those'
+        )
       ),
       h('div', { class: 'widget-actions' }, h('span', { class: 'hint' }, 'Pin it to a dashboard to keep it on screen'))
     ),

@@ -863,6 +863,10 @@ function createIpcLayer(container) {
     givenergy.localSaveCharge(payload && payload.values)));
   expose('helios:givenergy:local:battery', guard('config.write', async (payload) =>
     givenergy.localSaveBattery(payload && payload.values)));
+  // The managed values can also be published to the portal itself, which is
+  // the cloud path and does spend the token's daily calls.
+  expose('helios:givenergy:publish', guard('config.write', async (payload) =>
+    givenergy.publishSettings(payload && payload.values)));
 
   expose('helios:rea:status', guard('app.read', async () => rea.status()));
 

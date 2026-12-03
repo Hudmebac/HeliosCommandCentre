@@ -648,3 +648,67 @@ test('enabled local battery options write reserve and cutoff', async () => {
   await assert.rejects(() => client.localSaveBattery({ reserve: 20, cutoff: 10 }), /reserve \(20%\) is above cutoff \(10%\)/);
   assert.equal(local.writes.length, 0);
 });
+
+test('publishing manages the settings on the portal itself', async () => {
+  const http = cloud([
+    { match: '/presets/timed-charge', json: { data: { name: 'Timed Charge' } } },
+    { match: '/settings/71/write', json: { data: { success: true } } },
+    { match: '/settings/75/write', json: { data: { success: true } } },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+
+  const result = await client.publishSettings({
+    start: '23:00',
+    end: '06:00',
+    enabled: true,
+    targetSoc: 100,
+    reserve: 10,
+    cutoff: 20,
+  });
+  assert.deepEqual(result.written, ['Timed charge slot 1', 'reserve', 'cutoff']);
+
+  const posts = http.requests.filter((entry) => entry.method === 'POST');
+  assert.deepEqual(
+    posts.map((entry) => entry.url.replace(/^.*\/inverter\/SA1234/, '')),
+    ['/presets/timed-charge', '/settings/71/write', '/settings/75/write']
+  );
+  assert.deepEqual(JSON.parse(posts[0].body).slots, [
+    { start_time: '23:00', end_time: '06:00', percent_limit: 100 },
+  ]);
+  assert.equal(JSON.parse(posts[1].body).value, 10);
+  assert.equal(JSON.parse(posts[2].body).value, 20);
+});
+
+test('publishing checks every value before the first portal write', async () => {
+  const http = cloud([]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+
+  await assert.rejects(
+    () => client.publishSettings({ start: '23:00', end: '06:00', enabled: true, targetSoc: 100, reserve: 20, cutoff: 10 }),
+    /reserve \(20%\) is above cutoff \(10%\)/
+  );
+  await assert.rejects(
+    () => client.publishSettings({ start: '25:00', end: '06:00', enabled: true, targetSoc: 100, reserve: 10, cutoff: 20 }),
+    /HH:MM/
+  );
+  await assert.rejects(
+    () => client.publishSettings({ start: '23:00', end: '06:00', enabled: true, targetSoc: 150, reserve: 10, cutoff: 20 }),
+    /between 4 and 100/
+  );
+  assert.equal(http.calls.length, 0);
+});
+
+test('a refused portal write is reported, not counted as published', async () => {
+  const http = cloud([
+    { match: '/presets/timed-charge', json: { data: { name: 'Timed Charge' } } },
+    { match: '/settings/71/write', json: { data: { success: false, message: 'The inverter is offline' } } },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+
+  await assert.rejects(
+    () => client.publishSettings({ start: '23:00', end: '06:00', enabled: true, targetSoc: 100, reserve: 10, cutoff: 20 }),
+    /Battery reserve \(%\) was not written: The inverter is offline/
+  );
+});

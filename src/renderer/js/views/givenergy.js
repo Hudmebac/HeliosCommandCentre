@@ -480,6 +480,27 @@ export function render(host, app) {
     }
   }
 
+  async function publishToPortal() {
+    const confirmed = await confirmDialog(
+      `Publish to the GivEnergy portal: slot 1 ${localChargeDraft.start || '?'} → ${localChargeDraft.end || '?'} (${localChargeDraft.enabled ? 'enabled' : 'disabled'}, target ${localChargeDraft.targetSoc || '?'}%), reserve ${localBatteryDraft.reserve || '?'}%, cutoff ${localBatteryDraft.cutoff || '?'}%? This writes through the cloud and spends about 4 of the token’s 48 calls a day.`
+    );
+    if (!confirmed) return;
+    try {
+      const result = await api.givenergy.publishSettings({
+        start: localChargeDraft.start,
+        end: localChargeDraft.end,
+        enabled: localChargeDraft.enabled === true,
+        targetSoc: localChargeDraft.targetSoc,
+        reserve: localBatteryDraft.reserve,
+        cutoff: localBatteryDraft.cutoff,
+      });
+      toast(`Published to the portal: ${result.written.join(', ')}`, 'ok');
+      await refresh(false);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
   function localControlBlock() {
     const record = localRecord();
     const enabled = Boolean(record && record.verified && record.enabled);
@@ -523,6 +544,23 @@ export function render(host, app) {
           ),
         ]
       : [];
+    /* The same values can go to the portal itself, which is the cloud path:
+       the portal's own pages use exactly these writes. */
+    const publish = control
+      ? [
+          h('h3', null, 'Publish to the GivEnergy portal'),
+          h(
+            'div',
+            { class: 'hint' },
+            'Writes slot 1, the reserve and the cutoff through the cloud, as the portal’s own pages do. This spends about 4 of the token’s 48 calls a day.'
+          ),
+          h(
+            'div',
+            { class: 'widget-actions' },
+            h('button', { class: 'primary', onclick: () => publishToPortal() }, 'Publish to the portal')
+          ),
+        ]
+      : [];
     return h(
       'section',
       { class: 'stack', style: { 'border-top': '1px solid rgba(148,163,184,0.18)', 'padding-top': '12px' } },
@@ -546,7 +584,8 @@ export function render(host, app) {
       ),
       localControlError ? h('div', { class: 'widget-error' }, localControlError) : null,
       ...rows,
-      ...editors
+      ...editors,
+      ...publish
     );
   }
 
