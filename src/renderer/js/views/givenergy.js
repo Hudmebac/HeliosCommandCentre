@@ -578,12 +578,17 @@ export function render(host, app) {
     if (control) {
       const slot1 = control.chargeSlot1;
       const line = (label, value, extra) => h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, value), extra || null);
-      rows.push(line('Timed charge slot 1', `${slot1.start || '?'} → ${slot1.end || '?'}`, h('span', { class: 'hint' }, 'Verify compares this with the portal')));
-      rows.push(line('Charge slot 2 (read-only)', `${control.chargeSlot2.start || '?'} → ${control.chargeSlot2.end || '?'}`));
-      rows.push(line('Discharge slot 1 (read-only)', `${control.dischargeSlot1.start || '?'} → ${control.dischargeSlot1.end || '?'}`));
-      rows.push(line('Charge / discharge enable', `${control.enableCharge ? 'on' : 'off'} / ${control.enableDischarge ? 'on' : 'off'}`));
-      rows.push(line('Battery reserve / cutoff', `${control.batteryReserve === null ? '?' : control.batteryReserve}% / ${control.batteryCutoff === null ? '?' : control.batteryCutoff}%`));
-      rows.push(line('Charge target / capacity', `${control.chargeTargetSoc === null ? '?' : control.chargeTargetSoc}% / ${control.batteryCapacityAh === null ? '?' : control.batteryCapacityAh} Ah`));
+      /* Every register is named with the register it came from and whether
+         its own enable flag is on, so a stored-but-disabled slot cannot
+         look like an active one. */
+      const state = (on) => h('span', { class: `badge ${on ? 'ok' : 'warn'}` }, on ? 'enabled' : 'disabled');
+      rows.push(line('Timed charge slot 1 · HR 94/95', `${slot1.start || '?'} → ${slot1.end || '?'}`, state(control.enableCharge)));
+      rows.push(line('Timed charge slot 2 · HR 31/32', `${control.chargeSlot2.start || '?'} → ${control.chargeSlot2.end || '?'}`, h('span', { class: 'hint' }, 'read-only')));
+      rows.push(line('Timed discharge / export slot 1 · HR 56/57', `${control.dischargeSlot1.start || '?'} → ${control.dischargeSlot1.end || '?'}`, state(control.enableDischarge)));
+      rows.push(line('Timed discharge / export slot 2 · HR 44/45', `${control.dischargeSlot2.start || '?'} → ${control.dischargeSlot2.end || '?'}`, h('span', { class: 'hint' }, 'read-only')));
+      rows.push(line('Battery reserve / cutoff · HR 110/114', `${control.batteryReserve === null ? '?' : control.batteryReserve}% / ${control.batteryCutoff === null ? '?' : control.batteryCutoff}%`));
+      rows.push(line('Charge target / capacity · HR 116/55', `${control.chargeTargetSoc === null ? '?' : control.chargeTargetSoc}% / ${control.batteryCapacityAh === null ? '?' : control.batteryCapacityAh} Ah`));
+      rows.push(line('Charge / discharge rate · HR 111/112', `${control.chargeRate === null ? '?' : control.chargeRate} / ${control.dischargeRate === null ? '?' : control.dischargeRate}`));
     }
     const editors = enabled
       ? [

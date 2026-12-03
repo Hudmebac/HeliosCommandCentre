@@ -860,3 +860,42 @@ test('a spent allowance refuses a publish before it spends a call', async () => 
   await assert.rejects(() => client.saveBatteryOptions({ reserve: 10 }), /was not attempted|not enabled|Unknown battery/);
   assert.equal(http.calls.length, before);
 });
+
+test('a spent allowance shortens the refusal and points at the hand check', async () => {
+  const http = cloud([
+    {
+      match: '/presets/timed-charge',
+      status: 429,
+      headers: { 'retry-after': '3600' },
+      body: JSON.stringify({ message: 'You have used today’s fair usage allowance of 48 calls.' }),
+    },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const shifted = Object.assign({}, KNOWN_BLOCK, {
+    chargeSlot1: { start: '23:00', end: '05:59', startRaw: 2300, endRaw: 559 },
+  });
+  const { store } = localState();
+  const client = createGivEnergyClient({
+    secrets: secretStore('key-with-full-permissions'),
+    http,
+    local: localWriter(shifted),
+    store,
+    log: () => {},
+  });
+
+  await assert.rejects(
+    () => client.savePreset('timed-charge', { enabled: true, slots: [{ start_time: '23:00', end_time: '05:59', percent_limit: 100 }] }),
+    /rate-limited this key/
+  );
+  // The refusal names the reset, not the whole 429 body, and says what to do.
+  await assert.rejects(() => client.verifyLocalControl(), /the API’s allowance is spent until/);
+  await assert.rejects(() => client.verifyLocalControl(), /I checked it in the portal/);
+
+  // The hand check still gets the LAN writes going, with no call.
+  await client.confirmLocalControl();
+  await client.enableLocalControl(true);
+  const before = http.calls.length;
+  const saved = await client.localSaveCharge({ start: '23:00', end: '05:59', enabled: true, targetSoc: 100 });
+  assert.equal(saved.written, 4);
+  assert.equal(http.calls.length, before);
+});

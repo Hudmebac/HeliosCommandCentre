@@ -855,7 +855,11 @@ function createGivEnergyClient(options) {
         };
       }
     } catch (error) {
-      portalError = error.message;
+      /* A spent allowance is the reason, not a wall of text: say when. */
+      portalError =
+        allowance.until > Date.now()
+          ? `the API’s allowance is spent until ${resetLabel(allowance.until)}`
+          : error.message;
     }
     const portalMatch = Boolean(portal && portal.start === slot.start && portal.end === slot.end);
     const knownMatch = slot.start === KNOWN_CHARGE_SLOT.start && slot.end === KNOWN_CHARGE_SLOT.end;
