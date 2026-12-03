@@ -416,7 +416,7 @@ async function runSmokeTest(window, container) {
     await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
     const stubPort = stub.address().port;
     const viewProbe = [];
-    for (const name of ['dashboard', 'devices', 'alexa', 'discovery', 'studio', 'plugins', 'ai', 'givenergy', 'helioscontrol', 'recovery', 'settings']) {
+    for (const name of ['dashboard', 'devices', 'alexa', 'discovery', 'studio', 'plugins', 'ai', 'givenergy', 'givportal', 'helioscontrol', 'recovery', 'settings']) {
       const probe = await window.webContents.executeJavaScript(
         "(async () => { const button = document.querySelector('[data-nav=\"" + name + "\"]'); if (!button) return { name: '" + name + "', error: 'nav button missing' }; button.click(); await new Promise((resolve) => setTimeout(resolve, 350)); const host = document.getElementById('view'); const text = host ? host.innerText : ''; const placeholders = []; if (/(^|\\n)\\s*null\\s*($|\\n)/.test(text)) placeholders.push('null'); if (/\\bundefined\\b/.test(text)) placeholders.push('undefined'); if (/\\bNaN\\b/.test(text)) placeholders.push('NaN'); return { name: '" + name + "', length: text.length, placeholders }; })()"
       );

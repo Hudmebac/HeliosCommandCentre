@@ -357,6 +357,11 @@ function createIpcLayer(container) {
       if (typeof payload.sidebarCollapsed === 'boolean') state.ui.sidebarCollapsed = payload.sidebarCollapsed;
       if (payload.lastView) state.ui.lastView = String(payload.lastView).slice(0, 40);
       if (payload.heliosControlUrl) state.ui.heliosControlUrl = String(payload.heliosControlUrl).slice(0, 300);
+      if (payload.givenergyPortalUrl) {
+        /* Only the portal's own origin: this URL is loaded in a webview. */
+        const portal = schema.portalUrl(payload.givenergyPortalUrl);
+        if (portal) state.ui.givenergyPortalUrl = portal;
+      }
       if (typeof payload.givenergyLocalHost === 'string') {
         state.ui.givenergyLocalHost = payload.givenergyLocalHost.trim().slice(0, 120);
       }

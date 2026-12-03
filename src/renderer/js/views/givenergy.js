@@ -748,6 +748,13 @@ export function render(host, app) {
             `Load it to read the current values: about ${cost} of the token's 48 calls a day.`
           ),
           controlErrors[section] ? h('div', { class: 'widget-error' }, controlErrors[section]) : null,
+          controlErrors[section] && controlErrors[section].includes('HTTP 429')
+            ? h(
+                'div',
+                { class: 'hint' },
+                'The GivEnergy portal in the sidebar changes the same settings with your portal sign-in, and no token limit applies to it.'
+              )
+            : null,
           load,
         ].filter(Boolean)
       );

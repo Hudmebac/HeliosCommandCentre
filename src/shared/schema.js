@@ -673,6 +673,21 @@ function makeWidget(kind, overrides) {
   );
 }
 
+/** The portal is the account's own sign-in: this app only ever loads its
+    origin, so a pasted URL cannot point the embedded panel anywhere else. */
+function portalUrl(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  try {
+    const url = new URL(text);
+    if (url.protocol !== 'https:') return '';
+    if (url.hostname !== 'givenergy.cloud' && !url.hostname.endsWith('.givenergy.cloud')) return '';
+    return url.href.slice(0, 300);
+  } catch {
+    return '';
+  }
+}
+
 function sanitiseWidget(raw) {
   const source = isPlainObject(raw) ? raw : {};
   const meta = widgetKind(source.kind) || widgetKind('label');
@@ -814,7 +829,7 @@ function defaultState() {
     devices: [],
     widgetTemplates: [],
     plugins: { disabled: [], userPluginHashes: {} },
-    ui: { activeDashboardId: dashboards[0].id, sidebarCollapsed: false, lastView: 'dashboard', heliosControlUrl: 'http://localhost:3000', givenergyLocalHost: '', givenergyKeyVerification: null },
+    ui: { activeDashboardId: dashboards[0].id, sidebarCollapsed: false, lastView: 'dashboard', heliosControlUrl: 'http://localhost:3000', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null },
   };
 }
 
@@ -915,7 +930,7 @@ function migrateState(raw) {
     }
     state.settings.themePresetVersion = THEME_PRESET_VERSION;
   }
-  state.ui = Object.assign({ activeDashboardId: '', sidebarCollapsed: false, lastView: 'dashboard', heliosControlUrl: 'http://localhost:3000', givenergyLocalHost: '', givenergyKeyVerification: null }, isPlainObject(raw.ui) ? raw.ui : {});
+  state.ui = Object.assign({ activeDashboardId: '', sidebarCollapsed: false, lastView: 'dashboard', heliosControlUrl: 'http://localhost:3000', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null }, isPlainObject(raw.ui) ? raw.ui : {});
   state.plugins = Object.assign({ disabled: [], userPluginHashes: {} }, isPlainObject(raw.plugins) ? raw.plugins : {});
   state.dashboards = (Array.isArray(raw.dashboards) ? raw.dashboards : []).map(sanitiseDashboard);
   state.devices = (Array.isArray(raw.devices) ? raw.devices : []).map(sanitiseDevice);
@@ -1031,6 +1046,7 @@ module.exports = {
   widgetKind,
   makeWidget,
   sanitiseWidget,
+  portalUrl,
   widgetsOverlap,
   firstFreeSlot,
   moveWidgetBetweenDashboards,
