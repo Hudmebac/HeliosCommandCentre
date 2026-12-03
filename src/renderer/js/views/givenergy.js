@@ -843,7 +843,9 @@ export function render(host, app) {
         input(slot, kind, index, 'kwh', { type: 'number', min: 0, step: 0.01, title: 'Usage in this slot, kWh' }),
         h('button', { class: 'ghost', title: 'Remove this slot', onclick: () => removeSlot(kind, index) }, '✕')
       );
-    const columnHead = h(
+    /* A fresh node per direction: the same node cannot sit in two places. */
+    const columnHead = () =>
+      h(
       'div',
       {
         class: 'mono hint',
@@ -870,7 +872,7 @@ export function render(host, app) {
           `${tariff[kind].length} slot${tariff[kind].length === 1 ? '' : 's'}`
         )
       ),
-      columnHead,
+      columnHead(),
       ...tariff[kind].map((slot, index) => slotRow(kind, index, slot)),
       h(
         'div',
