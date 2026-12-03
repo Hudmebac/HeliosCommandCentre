@@ -426,6 +426,19 @@ const WIDGET_KINDS = [
     ],
   },
   {
+    id: 'helioscontrol',
+    label: 'Helios Control',
+    group: 'Web',
+    description: 'Show the Helios Control app (GivEnergy dashboard) inside a dashboard.',
+    needsDevice: false,
+    defaultSize: [8, 6],
+    fields: [
+      f('url', 'URL', 'url', { default: 'http://localhost:3000' }),
+      f('label', 'Label', 'text', { default: 'Helios Control' }),
+      f('reloadMinutes', 'Auto reload (0 = never)', 'number', { default: 0, min: 0, max: 720 }),
+    ],
+  },
+  {
     id: 'json-feed',
     label: 'JSON feed',
     group: 'Data',
@@ -801,7 +814,7 @@ function defaultState() {
     devices: [],
     widgetTemplates: [],
     plugins: { disabled: [], userPluginHashes: {} },
-    ui: { activeDashboardId: dashboards[0].id, sidebarCollapsed: false, lastView: 'dashboard' },
+    ui: { activeDashboardId: dashboards[0].id, sidebarCollapsed: false, lastView: 'dashboard', heliosControlUrl: 'http://localhost:3000', givenergyLocalHost: '', givenergyKeyVerification: null },
   };
 }
 
@@ -902,7 +915,7 @@ function migrateState(raw) {
     }
     state.settings.themePresetVersion = THEME_PRESET_VERSION;
   }
-  state.ui = Object.assign({ activeDashboardId: '', sidebarCollapsed: false, lastView: 'dashboard' }, isPlainObject(raw.ui) ? raw.ui : {});
+  state.ui = Object.assign({ activeDashboardId: '', sidebarCollapsed: false, lastView: 'dashboard', heliosControlUrl: 'http://localhost:3000', givenergyLocalHost: '', givenergyKeyVerification: null }, isPlainObject(raw.ui) ? raw.ui : {});
   state.plugins = Object.assign({ disabled: [], userPluginHashes: {} }, isPlainObject(raw.plugins) ? raw.plugins : {});
   state.dashboards = (Array.isArray(raw.dashboards) ? raw.dashboards : []).map(sanitiseDashboard);
   state.devices = (Array.isArray(raw.devices) ? raw.devices : []).map(sanitiseDevice);

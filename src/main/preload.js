@@ -131,6 +131,14 @@ contextBridge.exposeInMainWorld('helios', {
     diagnose: () => call('helios:ai:diagnose'),
   },
 
+  givenergy: {
+    status: () => call('helios:givenergy:status'),
+    keyStatus: () => call('helios:givenergy:key:status'),
+    saveKey: (apiKey) => call('helios:givenergy:key:save', { apiKey }),
+    verifyKey: () => call('helios:givenergy:key:verify'),
+    clearKey: () => call('helios:givenergy:key:clear'),
+  },
+
   recovery: {
     list: () => call('helios:recovery:list'),
     restore: (backupId) => call('helios:recovery:restore', { backupId }),
@@ -172,6 +180,7 @@ contextBridge.exposeInMainWorld('helios', {
     discovery: (callback) => on('helios:discovery:progress', callback),
     stream: (callback) => on('helios:stream:data', callback),
     mqtt: (callback) => on('helios:mqtt:message', callback),
+    givenergyProgress: (callback) => on('helios:givenergy:progress', callback),
     auth: (callback) => on('helios:app:auth', callback),
     plugins: (callback) => on('helios:app:plugins', callback),
     fullscreen: (callback) => on('helios:window:fullscreen', callback),

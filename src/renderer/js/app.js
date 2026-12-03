@@ -17,6 +17,8 @@ import * as discoveryView from './views/discovery.js';
 import * as studioView from './views/studio.js';
 import * as pluginsView from './views/plugins.js';
 import * as aiView from './views/ai.js';
+import * as givenergyView from './views/givenergy.js';
+import * as heliosControlView from './views/helioscontrol.js';
 import * as recoveryView from './views/recovery.js';
 import * as settingsView from './views/settings.js';
 
@@ -34,6 +36,8 @@ const VIEWS = {
   studio: studioView,
   plugins: pluginsView,
   ai: aiView,
+  givenergy: givenergyView,
+  helioscontrol: heliosControlView,
   recovery: recoveryView,
   settings: settingsView,
 };
@@ -46,6 +50,8 @@ const TITLES = {
   studio: 'Widget Studio',
   plugins: 'Plugins',
   ai: 'Helios AI',
+  givenergy: 'GivEnergy',
+  helioscontrol: 'Helios Control',
   recovery: 'Recovery Centre',
   settings: 'Settings',
 };

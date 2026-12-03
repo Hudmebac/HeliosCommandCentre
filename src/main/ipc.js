@@ -28,7 +28,7 @@ const MAX_SCAN_TIMEOUT = 30;
 
 function createIpcLayer(container) {
   const {
-    store, audit, auth, secrets, mqtt, datasource, telemetry, ai, recovery, alexaAccount,
+    store, audit, auth, secrets, mqtt, datasource, telemetry, ai, recovery, alexaAccount, givenergy,
     paths, getWindows, reloadPlugins, appMetrics,
   } = container;
 
@@ -356,6 +356,10 @@ function createIpcLayer(container) {
       if (payload.activeDashboardId) state.ui.activeDashboardId = String(payload.activeDashboardId);
       if (typeof payload.sidebarCollapsed === 'boolean') state.ui.sidebarCollapsed = payload.sidebarCollapsed;
       if (payload.lastView) state.ui.lastView = String(payload.lastView).slice(0, 40);
+      if (payload.heliosControlUrl) state.ui.heliosControlUrl = String(payload.heliosControlUrl).slice(0, 300);
+      if (typeof payload.givenergyLocalHost === 'string') {
+        state.ui.givenergyLocalHost = payload.givenergyLocalHost.trim().slice(0, 120);
+      }
     }, 'ui-update').state.ui;
   }));
 
@@ -823,6 +827,16 @@ function createIpcLayer(container) {
   }));
 
   expose('helios:inventory:build', guard('dashboard.write', async () => buildInventoryDashboard()));
+
+  // --------------------------------------------------------- givenergy cloud
+  /* The key is written here, never read back: the renderer sends a candidate
+     and only gets metadata in return. */
+  expose('helios:givenergy:status', guard('app.read', async () => givenergy.read()));
+  expose('helios:givenergy:key:status', guard('app.read', async () => givenergy.keyStatus()));
+  expose('helios:givenergy:key:save', guard('credentials.write', async (payload) =>
+    givenergy.saveKey(payload && payload.apiKey)));
+  expose('helios:givenergy:key:verify', guard('app.read', async () => givenergy.verifyKey()));
+  expose('helios:givenergy:key:clear', guard('credentials.write', async () => givenergy.clearKey()));
 
   expose('helios:rea:status', guard('app.read', async () => rea.status()));
 

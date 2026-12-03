@@ -25,6 +25,7 @@ const paths = require('./paths');
 const { createStore } = require('./store');
 const { createAuditLog } = require('./audit');
 const { createSecretStore } = require('./secrets');
+const { createGivEnergyClient } = require('./givenergy');
 const { createAuth } = require('./authz');
 const { createPluginRegistry } = require('./plugins/registry');
 const { createMqttManager } = require('./mqtt-manager');
@@ -162,6 +163,12 @@ async function boot() {
   const mqtt = createMqttManager({ secrets, log });
   const http = require('./http');
   const datasource = createDataSourceService({ http, mqtt, log });
+  const emitToWindows = (channel, payload) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
+    }
+  };
+  const givenergy = createGivEnergyClient({ secrets, http, log, store, emit: emitToWindows });
   const telemetryListeners = [];
   const telemetry = createTelemetry({
     store,
@@ -213,7 +220,7 @@ async function boot() {
   const container = {
     appVersion: app.getVersion(),
     store, audit, auth, secrets, registry: registryHolder.current, mqtt, datasource,
-    telemetry, ai, recovery, alexaAccount, paths, log,
+    telemetry, ai, recovery, alexaAccount, givenergy, paths, log,
     getWindows,
     reloadPlugins,
     openPopout: (options) => windows.createPopoutWindow(options),
@@ -409,7 +416,7 @@ async function runSmokeTest(window, container) {
     await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
     const stubPort = stub.address().port;
     const viewProbe = [];
-    for (const name of ['dashboard', 'devices', 'alexa', 'discovery', 'studio', 'plugins', 'ai', 'recovery', 'settings']) {
+    for (const name of ['dashboard', 'devices', 'alexa', 'discovery', 'studio', 'plugins', 'ai', 'givenergy', 'helioscontrol', 'recovery', 'settings']) {
       const probe = await window.webContents.executeJavaScript(
         "(async () => { const button = document.querySelector('[data-nav=\"" + name + "\"]'); if (!button) return { name: '" + name + "', error: 'nav button missing' }; button.click(); await new Promise((resolve) => setTimeout(resolve, 350)); const host = document.getElementById('view'); const text = host ? host.innerText : ''; const placeholders = []; if (/(^|\\n)\\s*null\\s*($|\\n)/.test(text)) placeholders.push('null'); if (/\\bundefined\\b/.test(text)) placeholders.push('undefined'); if (/\\bNaN\\b/.test(text)) placeholders.push('NaN'); return { name: '" + name + "', length: text.length, placeholders }; })()"
       );

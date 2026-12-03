@@ -172,6 +172,8 @@ function gaugeSvg(value, min, max, warn, crit) {
   return svg;
 }
 
+const HELIOS_CONTROL_URL = 'http://localhost:3000';
+
 function embedWebview(url, label) {
   const view = document.createElement('webview');
   view.className = 'embed';
@@ -186,6 +188,28 @@ function embedWebview(url, label) {
   view.setAttribute('allowpopups', 'false');
   view.setAttribute('aria-label', label || url);
   return view;
+}
+
+/* Shared by the camera view, the generic embed and the Helios Control tile. */
+function embedTile(widget, ctx, fallbackUrl) {
+  const config = widget.config || {};
+  const url = config.url || fallbackUrl || '';
+  if (!url) return { el: ctx.notConfigured('Set the URL to embed in Widget Studio'), destroy() {} };
+  let view;
+  try {
+    view = embedWebview(url, config.label);
+  } catch (error) {
+    return { el: h('div', { class: 'widget-error' }, error.message), destroy() {} };
+  }
+  const reloadMinutes = Number(config.reloadMinutes) || 0;
+  const timer = reloadMinutes > 0 ? setInterval(() => view.reload(), reloadMinutes * 60000) : null;
+  return {
+    el: view,
+    destroy() {
+      if (timer) clearInterval(timer);
+      view.remove();
+    },
+  };
 }
 
 /* --------------------------------------------------------------- renderers */
@@ -1517,22 +1541,11 @@ const RENDERERS = {
   },
 
   embed(body, widget, ctx) {
-    if (!widget.config.url) return { el: ctx.notConfigured('Set the URL to embed in Widget Studio'), destroy() {} };
-    let view;
-    try {
-      view = embedWebview(widget.config.url, widget.config.label);
-    } catch (error) {
-      return { el: h('div', { class: 'widget-error' }, error.message), destroy() {} };
-    }
-    const reloadMinutes = Number(widget.config.reloadMinutes) || 0;
-    const timer = reloadMinutes > 0 ? setInterval(() => view.reload(), reloadMinutes * 60000) : null;
-    return {
-      el: view,
-      destroy() {
-        if (timer) clearInterval(timer);
-        view.remove();
-      },
-    };
+    return embedTile(widget, ctx);
+  },
+
+  helioscontrol(body, widget, ctx) {
+    return embedTile(widget, ctx, HELIOS_CONTROL_URL);
   },
 
   __fallback(body, widget, ctx) {

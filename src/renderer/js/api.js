@@ -124,6 +124,13 @@ export const api = {
     briefing: () => call(bridge.ai.briefing()),
     diagnose: () => call(bridge.ai.diagnose()),
   },
+  givenergy: {
+    status: () => call(bridge.givenergy.status()),
+    keyStatus: () => call(bridge.givenergy.keyStatus()),
+    saveKey: (apiKey) => call(bridge.givenergy.saveKey(apiKey)),
+    verifyKey: () => call(bridge.givenergy.verifyKey()),
+    clearKey: () => call(bridge.givenergy.clearKey()),
+  },
   recovery: {
     list: () => call(bridge.recovery.list()),
     restore: (backupId) => call(bridge.recovery.restore(backupId)),
