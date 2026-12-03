@@ -95,10 +95,32 @@ export function render(host, app) {
         h(
           'div',
           { class: 'page-sub' },
-          'The separate GivEnergy web app on this PC, embedded here — not this console’s own controls; use GivEnergy for those'
+          'Your own GivEnergy dashboard web app (F:\\HeliosControl), shown in a frame here — not this console’s controls; use GivEnergy for those'
         )
       ),
       h('div', { class: 'widget-actions' }, h('span', { class: 'hint' }, 'Pin it to a dashboard to keep it on screen'))
+    ),
+    h(
+      'div',
+      {
+        class: 'stack',
+        style: { padding: '10px 14px', border: '1px solid rgba(148,163,184,0.18)', 'border-radius': '10px', margin: '12px 0 0' },
+      },
+      h(
+        'div',
+        { class: 'hint' },
+        'What it is: a GivEnergy dashboard built with Next.js in Firebase Studio — cards for solar, home, battery, grid and the EV charger, plus high-usage alerts. It reads the GivEnergy API with the key stored in its own browser storage.'
+      ),
+      h(
+        'div',
+        { class: 'hint' },
+        'Why it is here: it is embedded so you can run it beside this console. Nothing in this console depends on it, it keeps its own session, and closing it changes nothing.'
+      ),
+      h(
+        'div',
+        { class: 'hint' },
+        'How to start it on this PC: cd /d F:\\HeliosControl then npm run dev, and leave that window open — without it, the frame has nothing to show.'
+      )
     ),
     controls,
     hint,
