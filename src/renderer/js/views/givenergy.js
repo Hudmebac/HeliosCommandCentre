@@ -391,17 +391,11 @@ export function render(host, app) {
       localControlValues = await api.givenergy.localState();
       publishInfo = await api.givenergy.publishCost().catch(() => publishInfo);
       seedLocalDrafts(localControlValues);
-      if (!localControlValues.knownMatch) {
-        const slot = localControlValues.control.chargeSlot1;
-        localControlError = `Slot 1 reads ${slot.start || '?'} → ${slot.end || '?'}, not the known Timed Charge ${localControlValues.known.start} → ${localControlValues.known.end}.`;
-      }
+      /* The read is free and judges nothing: slot 1 may have been changed in
+         the portal since 23:00 → 06:00, and "Verify" is what compares. */
+      const slot = localControlValues.control.chargeSlot1;
       if (announce) {
-        toast(
-          localControlValues.knownMatch
-            ? `Registers match the known Timed Charge ${localControlValues.known.start} → ${localControlValues.known.end}`
-            : localControlError,
-          localControlValues.knownMatch ? 'ok' : 'error'
-        );
+        toast(`Registers read: slot 1 reads ${slot.start || '?'} → ${slot.end || '?'}`, 'ok');
       }
     } catch (error) {
       localControlValues = null;

@@ -865,7 +865,7 @@ function createGivEnergyClient(options) {
         ? `the portal reads ${portal.start} → ${portal.end}`
         : `the portal could not be read (${portalError || 'no schedule'}), and the known Timed Charge is ${KNOWN_CHARGE_SLOT.start} → ${KNOWN_CHARGE_SLOT.end}`;
       throw new Error(
-        `Nothing will be written locally: slot 1 reads ${slot.start || '?'} → ${slot.end || '?'}, but ${against}.`
+        `Nothing will be written locally: slot 1 reads ${slot.start || '?'} → ${slot.end || '?'}, but ${against}. If the inverter is right and the portal shows the same, press “I checked it in the portal”.`
       );
     }
     const record = writeLocalControlRecord({
