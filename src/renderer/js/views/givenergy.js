@@ -60,11 +60,14 @@ export function render(host, app) {
     { id: 'timed-export', label: 'Timed export' },
   ];
   const scheduleDrafts = {};
+  const batteryDrafts = {};
+  /* Each control section loads on demand: all three at once costs eleven
+     cloud requests against the same rate limit. */
+  const controlSections = { schedules: null, battery: null, ev: null };
+  const controlErrors = { schedules: '', battery: '', ev: '' };
+  const controlBusy = { schedules: false, battery: false, ev: false };
   let draftSolar = null;
   let draftEv = { plugAndGo: null, powerLimit: '', sessionLimit: '' };
-  let controlState = null;
-  let controlLoading = false;
-  let controlError = '';
   const refreshButton = h('button', { class: 'primary', onclick: () => refresh(true) }, 'Refresh now');
   const keyInput = h('input', {
     type: 'password',
@@ -393,9 +396,9 @@ export function render(host, app) {
     return schedule ? schedule.label : presetId;
   }
 
-  function seedControlDrafts() {
+  function seedSchedules(loaded) {
     for (const schedule of SCHEDULES) {
-      const preset = ((controlState && controlState.presets) || []).find((entry) => entry.presetId === schedule.id);
+      const preset = ((loaded && loaded.presets) || []).find((entry) => entry.presetId === schedule.id);
       scheduleDrafts[schedule.id] = {
         error: preset && preset.error ? preset.error : null,
         enabled: Boolean(preset && preset.enabled),
@@ -406,9 +409,16 @@ export function render(host, app) {
         })),
       };
     }
-    const solar = controlState && controlState.solarCharging;
+    const solar = loaded && loaded.solarCharging;
     draftSolar = solar && !solar.error ? Boolean(solar.enabled) : null;
-    const ev = (controlState && controlState.ev) || {};
+  }
+
+  function seedBattery(loaded) {
+    for (const option of (loaded && loaded.options) || []) batteryDrafts[option.field] = '';
+  }
+
+  function seedEv(loaded) {
+    const ev = (loaded && loaded.ev) || {};
     draftEv = {
       plugAndGo: typeof ev.plugAndGo === 'boolean' ? ev.plugAndGo : null,
       powerLimit:
@@ -422,20 +432,47 @@ export function render(host, app) {
     };
   }
 
-  async function loadControl() {
-    if (controlLoading) return;
-    controlLoading = true;
-    controlError = '';
-    drawControlPanel('Reading the schedules and the charger from the cloud…');
+  async function loadSection(section) {
+    if (controlBusy[section]) return;
+    controlBusy[section] = true;
+    controlErrors[section] = '';
+    drawControlPanel('Reading from api.givenergy.cloud…');
     try {
-      controlState = await api.givenergy.controlState();
-      seedControlDrafts();
+      const loaded = await api.givenergy.controlState(section);
+      controlSections[section] = loaded;
+      if (section === 'schedules') seedSchedules(loaded);
+      if (section === 'battery') seedBattery(loaded);
+      if (section === 'ev') seedEv(loaded);
     } catch (error) {
-      controlState = null;
-      controlError = error.message;
+      controlSections[section] = null;
+      controlErrors[section] = error.message;
     } finally {
-      controlLoading = false;
+      controlBusy[section] = false;
       if (!disposed) drawControlPanel();
+    }
+  }
+
+  async function saveBattery() {
+    const options = {};
+    for (const [field, value] of Object.entries(batteryDrafts)) {
+      if (value !== '' && value !== null && value !== undefined) options[field] = Number(value);
+    }
+    const count = Object.keys(options).length;
+    if (!count) {
+      toast('Edit a battery option first', 'error');
+      return;
+    }
+    const confirmed = await confirmDialog(
+      `Write ${count} battery option${count === 1 ? '' : 's'} to the inverter? The inverter applies ${count === 1 ? 'it' : 'them'} immediately.`
+    );
+    if (!confirmed) return;
+    try {
+      const result = await api.givenergy.saveBatteryOptions(options);
+      for (const field of Object.keys(batteryDrafts)) batteryDrafts[field] = '';
+      toast(`Battery options written (${result.written.length})`, 'ok');
+      await loadSection('battery');
+    } catch (error) {
+      toast(error.message, 'error');
     }
   }
 
@@ -449,7 +486,7 @@ export function render(host, app) {
     try {
       const result = await api.givenergy.savePreset(presetId, { enabled: draft.enabled, slots: draft.slots });
       toast(`${scheduleLabel(presetId)} saved (${result.slots.length} slot${result.slots.length === 1 ? '' : 's'})`, 'ok');
-      await loadControl();
+      await loadSection('schedules');
     } catch (error) {
       toast(error.message, 'error');
     }
@@ -459,7 +496,7 @@ export function render(host, app) {
     try {
       await api.givenergy.setSolarCharging(enabled);
       toast(`Solar charging ${enabled ? 'on' : 'off'}`, 'ok');
-      await loadControl();
+      await loadSection('schedules');
     } catch (error) {
       toast(error.message, 'error');
     }
@@ -471,7 +508,7 @@ export function render(host, app) {
     try {
       const result = await api.givenergy.evCommand(command, data);
       toast(result.message || 'Command accepted', 'ok');
-      await loadControl();
+      await loadSection('ev');
     } catch (error) {
       toast(error.message, 'error');
     }
@@ -677,15 +714,89 @@ export function render(host, app) {
     );
   }
 
+  function sectionShell(title, section, loadLabel, content) {
+    const loaded = controlSections[section];
+    const load = h(
+      'button',
+      { class: 'ghost', onclick: () => loadSection(section) },
+      loaded ? 'Reload from the cloud' : loadLabel
+    );
+    const stack = h('div', { class: 'stack' });
+    if (!loaded) {
+      /* append(null) would render the text "null", so filter first. */
+      stack.append(
+        ...[
+          h('div', { class: 'hint' }, 'Load it to read the current values: each value costs a cloud request.'),
+          controlErrors[section] ? h('div', { class: 'widget-error' }, controlErrors[section]) : null,
+          load,
+        ].filter(Boolean)
+      );
+    } else {
+      stack.append(
+        h('div', { class: 'hint' }, `Read ${timeAgo(loaded.fetchedAt)}${loaded.cached ? ' (cached)' : ''}`),
+        ...content(loaded),
+        load
+      );
+    }
+    return h(
+      'section',
+      { class: 'stack', style: { 'border-top': '1px solid rgba(148,163,184,0.18)', 'padding-top': '12px' } },
+      h('h3', null, title),
+      stack
+    );
+  }
+
+  function batteryRow(option) {
+    const draft = batteryDrafts[option.field];
+    return h(
+      'div',
+      { class: 'widget-actions' },
+      h('span', { class: 'hint', style: { 'min-width': '196px' } }, option.label),
+      h('span', { class: 'mono' }, option.value === null || option.value === undefined ? '—' : String(option.value)),
+      h('input', {
+        type: 'number',
+        min: option.min,
+        max: option.max,
+        step: 1,
+        value: draft === undefined ? '' : draft,
+        placeholder: `${option.min}–${option.max}`,
+        style: { width: '96px' },
+        onchange: (event) => {
+          batteryDrafts[option.field] = event.target.value;
+        },
+      }),
+      option.error ? h('span', { class: 'hint' }, option.error) : null
+    );
+  }
+
+  function schedulesSection() {
+    return sectionShell('Timed charge, discharge and export', 'schedules', 'Load schedules', () => [
+      solarBlock(),
+      ...SCHEDULES.map((schedule) =>
+        h('section', { class: 'stack' }, h('h3', null, schedule.label), scheduleBlock(schedule))
+      ),
+    ]);
+  }
+
+  function batterySection() {
+    return sectionShell('Battery options', 'battery', 'Load battery options', (loaded) => [
+      h(
+        'div',
+        { class: 'hint' },
+        'Operating range (reserve and cutoff) and charge and discharge power, as the portal shows them. Leave a box empty to leave that setting alone.'
+      ),
+      ...((loaded && loaded.options) || []).map((option) => batteryRow(option)),
+      h('button', { class: 'primary', onclick: () => saveBattery() }, 'Save battery options')
+    ]);
+  }
+
+  function evSection() {
+    return sectionShell('EV charger', 'ev', 'Load charger', () => [evBlock()]);
+  }
+
   function drawControlPanel(message) {
     clear(controlPanel);
     const configured = Boolean(keyState && keyState.configured);
-    const head = h(
-      'div',
-      { class: 'panel-head' },
-      h('h2', null, 'Control'),
-      h('span', { class: 'badge warn' }, 'cloud only')
-    );
     const body = h(
       'div',
       { class: 'panel-body stack' },
@@ -693,41 +804,29 @@ export function render(host, app) {
         'div',
         { class: 'hint' },
         message ||
-          'Writes go through api.givenergy.cloud; the readings above stay on the local inverter. Load the current settings before editing them.'
+          'System mode: timed charge, timed discharge, timed export and the battery options. Writes go through api.givenergy.cloud; the readings above stay on the local inverter.'
       )
     );
-    const load = h('button', { class: 'ghost', onclick: () => loadControl() }, controlState ? 'Reload from the cloud' : 'Load current settings');
-
     if (!configured) {
       body.append(
         h(
           'div',
           { class: 'hint' },
           'Control needs the GivEnergy token: paste it in the cloud account panel and press Save key. The local inverter stays read-only.'
-        ),
-        load
+        )
       );
-      controlPanel.append(head, body);
-      return;
+    } else {
+      body.append(schedulesSection(), batterySection(), evSection());
     }
-
-    if (!controlState) {
-      body.append(load);
-      if (controlError) body.append(h('div', { class: 'widget-error' }, controlError));
-      controlPanel.append(head, body);
-      return;
-    }
-
-    body.append(
-      h('div', { class: 'hint' }, `Read ${timeAgo(controlState.fetchedAt)}${controlState.cached ? ' (cached)' : ''}`),
-      solarBlock(),
-      ...SCHEDULES.map((schedule) =>
-        h('section', { class: 'stack' }, h('h3', null, schedule.label), scheduleBlock(schedule))
+    controlPanel.append(
+      h(
+        'div',
+        { class: 'panel-head' },
+        h('h2', null, 'System mode and control'),
+        h('span', { class: 'badge warn' }, configured ? 'cloud only' : 'needs token')
       ),
-      evBlock(),
-      load
+      body
     );
-    controlPanel.append(head, body);
   }
 
   function draw() {

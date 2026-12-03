@@ -368,3 +368,77 @@ test('control says what to do without a token', async () => {
   await assert.rejects(() => client.savePreset('timed-charge', { enabled: true, slots: [] }), /paste it in this view/);
   await assert.rejects(() => client.evCommand('start-charge'), /paste it in this view/);
 });
+
+test('the battery options read reserve, powers and cutoff by setting id', async () => {
+  const http = cloud([
+    { match: '/settings/71/read', json: { data: { value: 10 } } },
+    { match: '/settings/72/read', json: { data: { value: 2600 } } },
+    { match: '/settings/73/read', json: { data: { value: 2600 } } },
+    { match: '/settings/75/read', json: { data: { value: 5 } } },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+
+  const state = await client.controlState('battery');
+  assert.equal(state.section, 'battery');
+  const byField = Object.fromEntries(state.options.map((option) => [option.field, option]));
+  assert.equal(byField.reserve.value, 10);
+  assert.equal(byField.reserve.id, 71);
+  assert.equal(byField.chargePower.value, 2600);
+  assert.equal(byField.chargePower.id, 72);
+  assert.equal(byField.dischargePower.value, 2600);
+  assert.equal(byField.cutoff.value, 5);
+  assert.equal(byField.cutoff.id, 75);
+});
+
+test('battery options are checked before any write', async () => {
+  const http = cloud([{ match: '/communication-device', json: account().devices }]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+
+  await assert.rejects(() => client.saveBatteryOptions({}), /change a battery option/);
+  await assert.rejects(() => client.saveBatteryOptions({ reserve: 2 }), /between 4 and 100/);
+  await assert.rejects(() => client.saveBatteryOptions({ cutoff: 150 }), /between 4 and 100/);
+  await assert.rejects(() => client.saveBatteryOptions({ nope: 5 }), /Unknown battery option/);
+  assert.equal(http.calls.length, 0);
+});
+
+test('battery options write only the changed settings', async () => {
+  const http = cloud([
+    { match: '/settings/71/write', json: { data: { success: true } } },
+    { match: '/settings/72/write', json: { data: { success: true } } },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+
+  const result = await client.saveBatteryOptions({ reserve: 20, chargePower: 2600.4 });
+  assert.equal(result.written.length, 2);
+  assert.deepEqual(result.written, [
+    { field: 'reserve', value: 20 },
+    { field: 'chargePower', value: 2600 },
+  ]);
+  const writes = http.requests.filter((entry) => entry.method === 'POST');
+  assert.equal(writes.length, 2);
+  assert.match(writes[0].url, /\/inverter\/SA1234\/settings\/71\/write$/);
+  assert.deepEqual(JSON.parse(writes[0].body), { value: 20 });
+  assert.match(writes[1].url, /\/settings\/72\/write$/);
+  assert.deepEqual(JSON.parse(writes[1].body), { value: 2600 });
+});
+
+test('schedules load without touching the EV charger', async () => {
+  const http = cloud([
+    { match: '/presets/timed-charge', json: { data: { name: 'Timed Charge', value: { enabled: true, slots: [{ start_time: '23:00', end_time: '06:00', percent_limit: 100 }] } } } },
+    { match: '/presets/timed-discharge', json: { data: { name: 'Timed Discharge', value: { enabled: false, slots: [] } } } },
+    { match: '/presets/timed-export', json: { data: { name: 'Timed Export', value: { enabled: false, slots: [] } } } },
+    { match: '/settings/106/read', json: { data: { value: 2 } } },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+
+  const state = await client.controlState('schedules');
+  assert.equal(state.section, 'schedules');
+  assert.equal(state.solarCharging.enabled, true);
+  const charge = state.presets.find((preset) => preset.presetId === 'timed-charge');
+  assert.equal(charge.enabled, true);
+  assert.deepEqual(charge.slots, [{ start_time: '23:00', end_time: '06:00', percent_limit: 100 }]);
+  assert.ok(!http.calls.some((url) => url.includes('/ev-charger')));
+});

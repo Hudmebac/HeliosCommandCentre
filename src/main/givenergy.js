@@ -1,12 +1,12 @@
 'use strict';
 /**
- * GivEnergy cloud client (read-only).
+ * GivEnergy client: readings over the LAN inverter, control over the cloud.
  *
- * Ported from the HeliosControl dashboard so both apps tell the same story
- * about the same system: same endpoints, same derived metrics, same idle
- * thresholds. GivEnergy publishes no documented local control socket for
- * these systems, so everything here is a read against api.givenergy.cloud —
- * the account must be online and the key needs full permissions.
+ * Readings read the inverter's Modbus registers directly (no token, no rate
+ * limit) and fall back to api.givenergy.cloud. Control — timed charge,
+ * discharge and export schedules, solar charging and the battery options —
+ * writes through the cloud only, because GivEnergy documents no local write
+ * socket and a blind local write can leave an inverter misconfigured.
  *
  * The API key lives in the DPAPI vault (secrets.js). It is read in the main
  * process only and never crosses the IPC bridge.
@@ -292,7 +292,19 @@ function createGivEnergyClient(options) {
   const PRESET_IDS = ['timed-charge', 'timed-discharge', 'timed-export'];
   const SLOT_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
   const CONTROL_CACHE_MS = 2 * 60 * 1000;
-  let controlCache = { at: 0, state: null };
+  /* Control is cached per section: loading everything at once costs eleven
+     cloud requests against the same rate limit. */
+  const CONTROL_SECTIONS = ['schedules', 'battery', 'ev'];
+  let controlCache = {};
+
+  /** The portal's Battery Options: operating range (reserve and cutoff) plus
+      charge and discharge power, which the API stores per setting id. */
+  const BATTERY_SETTINGS = {
+    reserve: { id: 71, label: 'Battery reserve (%)', min: 4, max: 100 },
+    chargePower: { id: 72, label: 'Battery charge power (W)', min: 0, max: 10000 },
+    dischargePower: { id: 73, label: 'Battery discharge power (W)', min: 0, max: 10000 },
+    cutoff: { id: 75, label: 'Battery cutoff (%)', min: 4, max: 100 },
+  };
 
   /** POST as the cloud's settings API expects: JSON in, JSON out. */
   function post(key, pathname, body) {
@@ -416,28 +428,92 @@ function createGivEnergyClient(options) {
     };
   }
 
-  /** Everything the control panel shows: read on demand only, because each
-      value costs a cloud request against the same rate limit. */
-  async function controlState() {
+  async function readBatteryOptions(key, serial) {
+    const options = [];
+    for (const [field, spec] of Object.entries(BATTERY_SETTINGS)) {
+      const reply = await get(key, `/inverter/${encodeURIComponent(serial)}/settings/${spec.id}/read`);
+      options.push({
+        field,
+        id: spec.id,
+        label: spec.label,
+        min: spec.min,
+        max: spec.max,
+        value:
+          reply.ok && reply.json && reply.json.data !== undefined && reply.json.data !== null
+            ? finite(reply.json.data.value)
+            : null,
+        error: reply.ok ? null : describeFailure(reply),
+      });
+    }
+    return options;
+  }
+
+  /** One control section per call: 'schedules', 'battery' or 'ev'. Reading
+      all three costs eleven cloud requests, so each loads on demand. */
+  async function controlState(section) {
     const key = requireKey();
-    if (controlCache.state && Date.now() - controlCache.at < CONTROL_CACHE_MS) {
-      return Object.assign({ ok: true, cached: true }, controlCache.state);
+    const which = CONTROL_SECTIONS.includes(section) ? section : 'schedules';
+    const cached = controlCache[which];
+    if (cached && Date.now() - cached.at < CONTROL_CACHE_MS) {
+      return Object.assign({ ok: true, cached: true }, cached.state);
     }
     const account = await resolveAccount(key);
     if (!account.ok) throw new Error(account.error);
-    const presets = [];
-    for (const presetId of PRESET_IDS) presets.push(await readPreset(key, account.serial, presetId));
-    const solar = await readSolarCharging(key, account.serial);
-    const ev = await readEvControl(key);
     const state = {
-      fetchedAt: new Date().toISOString(),
+      ok: true,
+      cached: false,
+      section: which,
       serial: account.serial,
-      solarCharging: solar,
-      presets,
-      ev,
+      fetchedAt: new Date().toISOString(),
     };
-    controlCache = { at: Date.now(), state };
-    return Object.assign({ ok: true, cached: false }, state);
+    if (which === 'schedules') {
+      const presets = [];
+      for (const presetId of PRESET_IDS) presets.push(await readPreset(key, account.serial, presetId));
+      state.presets = presets;
+      state.solarCharging = await readSolarCharging(key, account.serial);
+    }
+    if (which === 'battery') state.options = await readBatteryOptions(key, account.serial);
+    if (which === 'ev') state.ev = await readEvControl(key);
+    controlCache[which] = { at: Date.now(), state };
+    return state;
+  }
+
+  /** Write only the battery options that changed. Everything is checked
+      before the first write, so a typo cannot leave it half-applied. */
+  async function saveBatteryOptions(values) {
+    const wanted = values && typeof values === 'object' ? values : {};
+    const entries = Object.entries(wanted).filter(
+      ([, value]) => value !== undefined && value !== null && value !== ''
+    );
+    if (!entries.length) throw new Error('Nothing to save: change a battery option first.');
+    const checked = entries.map(([field, value]) => {
+      const spec = BATTERY_SETTINGS[field];
+      if (!spec) throw new Error(`Unknown battery option "${field}".`);
+      return {
+        field,
+        id: spec.id,
+        label: spec.label,
+        value: Math.round(requireRange(value, spec.min, spec.max, spec.label)),
+      };
+    });
+    const key = requireKey();
+    const account = await resolveAccount(key);
+    if (!account.ok) throw new Error(account.error);
+    const written = [];
+    for (const entry of checked) {
+      const reply = await post(key, `/inverter/${encodeURIComponent(account.serial)}/settings/${entry.id}/write`, {
+        value: entry.value,
+      });
+      if (!reply.ok) {
+        throw new Error(
+          `${entry.label} was not written: ${describeFailure(reply)}${written.length ? ` (already written: ${written.join(', ')})` : ''}`
+        );
+      }
+      written.push(`${entry.label} = ${entry.value}`);
+    }
+    controlCache = {};
+    log(`givenergy: battery options written (${written.join(', ')})`);
+    return { ok: true, written: checked.map((entry) => ({ field: entry.field, value: entry.value })) };
   }
 
   /** Save a timed charge, discharge or export schedule. */
@@ -457,7 +533,7 @@ function createGivEnergyClient(options) {
       `/inverter/${encodeURIComponent(account.serial)}/presets/${presetId}`,
       { enabled, slots }
     );
-    controlCache = { at: 0, state: null };
+    controlCache = {};
     if (!reply.ok) throw new Error(describeFailure(reply));
     log(`givenergy: saved ${presetId} (${enabled ? 'enabled' : 'disabled'}, ${slots.length} slots)`);
     return { ok: true, presetId, enabled, slots };
@@ -471,7 +547,7 @@ function createGivEnergyClient(options) {
     const reply = await post(key, `/inverter/${encodeURIComponent(account.serial)}/settings/106/write`, {
       value: enabled ? 2 : 0,
     });
-    controlCache = { at: 0, state: null };
+    controlCache = {};
     if (!reply.ok) throw new Error(describeFailure(reply));
     log(`givenergy: solar charging ${enabled ? 'on' : 'off'}`);
     return { ok: true, enabled: Boolean(enabled) };
@@ -502,7 +578,7 @@ function createGivEnergyClient(options) {
     const charger = list.json.data[0];
     if (!charger || !charger.uuid) throw new Error('No EV charger on this account.');
     const reply = await post(key, `/ev-charger/${encodeURIComponent(charger.uuid)}/commands/${command}`, body);
-    controlCache = { at: 0, state: null };
+    controlCache = {};
     if (!reply.ok) throw new Error(describeFailure(reply));
     /* A 200 can still carry {"success": false}: do not report that as done. */
     const answer = reply.json && reply.json.data;
@@ -741,6 +817,7 @@ function createGivEnergyClient(options) {
     savePreset,
     setSolarCharging,
     evCommand,
+    saveBatteryOptions,
   };
 }
 

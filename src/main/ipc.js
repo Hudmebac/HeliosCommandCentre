@@ -838,7 +838,10 @@ function createIpcLayer(container) {
   expose('helios:givenergy:key:verify', guard('app.read', async () => givenergy.verifyKey()));
   expose('helios:givenergy:key:clear', guard('credentials.write', async () => givenergy.clearKey()));
   /* Control writes go to the cloud only: the local register block is read-only. */
-  expose('helios:givenergy:control:state', guard('app.read', async () => givenergy.controlState()));
+  expose('helios:givenergy:control:state', guard('app.read', async (payload) =>
+    givenergy.controlState(payload && payload.section)));
+  expose('helios:givenergy:battery:save', guard('config.write', async (payload) =>
+    givenergy.saveBatteryOptions(payload && payload.options)));
   expose('helios:givenergy:preset:save', guard('config.write', async (payload) =>
     givenergy.savePreset(payload && payload.presetId, payload && payload.settings)));
   expose('helios:givenergy:solar:set', guard('config.write', async (payload) =>
