@@ -712,3 +712,34 @@ test('a refused portal write is reported, not counted as published', async () =>
     /Battery reserve \(%\) was not written: The inverter is offline/
   );
 });
+
+test('publishing spends one account lookup and three writes', async () => {
+  const http = cloud([
+    { match: '/presets/timed-charge', json: { data: { name: 'Timed Charge' } } },
+    { match: '/settings/71/write', json: { data: { success: true } } },
+    { match: '/settings/75/write', json: { data: { success: true } } },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const client = createGivEnergyClient({
+    secrets: secretStore('key-for-the-exact-publish-count'),
+    http,
+    log: () => {},
+    local: noLocal,
+  });
+
+  assert.equal(client.publishCost(), 4);
+  const result = await client.publishSettings({
+    start: '23:00',
+    end: '06:00',
+    enabled: true,
+    targetSoc: 100,
+    reserve: 10,
+    cutoff: 20,
+  });
+  assert.equal(result.calls, 4);
+  assert.equal(http.calls.length, 4);
+  assert.equal(http.calls.filter((url) => url.includes('/communication-device')).length, 1);
+  assert.equal(http.requests.filter((entry) => entry.method === 'POST').length, 3);
+  // The account is cached now, so the next publish costs the three writes only.
+  assert.equal(client.publishCost(), 3);
+});

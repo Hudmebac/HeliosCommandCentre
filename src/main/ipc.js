@@ -867,6 +867,7 @@ function createIpcLayer(container) {
   // the cloud path and does spend the token's daily calls.
   expose('helios:givenergy:publish', guard('config.write', async (payload) =>
     givenergy.publishSettings(payload && payload.values)));
+  expose('helios:givenergy:publish:cost', guard('app.read', async () => givenergy.publishCost()));
 
   expose('helios:rea:status', guard('app.read', async () => rea.status()));
 

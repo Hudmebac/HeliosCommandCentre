@@ -148,6 +148,7 @@ contextBridge.exposeInMainWorld('helios', {
     localSaveCharge: (values) => call('helios:givenergy:local:charge', { values }),
     localSaveBattery: (values) => call('helios:givenergy:local:battery', { values }),
     publishSettings: (values) => call('helios:givenergy:publish', { values }),
+    publishCost: () => call('helios:givenergy:publish:cost'),
   },
 
   recovery: {

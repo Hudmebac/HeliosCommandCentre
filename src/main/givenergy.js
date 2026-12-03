@@ -544,6 +544,15 @@ function createGivEnergyClient(options) {
   /** Write only the battery options that changed. Everything is checked
       before the first write, so a typo cannot leave it half-applied. */
   async function saveBatteryOptions(values) {
+    const checked = planBatteryOptions(values);
+    const key = requireKey();
+    const account = await resolveAccount(key);
+    if (!account.ok) throw new Error(account.error);
+    return writeBatteryOptions(key, account, checked);
+  }
+
+  /** Check the battery options, with no network: the writes use this. */
+  function planBatteryOptions(values) {
     const wanted = values && typeof values === 'object' ? values : {};
     const entries = Object.entries(wanted).filter(
       ([, value]) => value !== undefined && value !== null && value !== ''
@@ -566,9 +575,11 @@ function createGivEnergyClient(options) {
         `The operating range is wrong: reserve (${byField.reserve}%) is above cutoff (${byField.cutoff}%). Set reserve at or below cutoff.`
       );
     }
-    const key = requireKey();
-    const account = await resolveAccount(key);
-    if (!account.ok) throw new Error(account.error);
+    return checked;
+  }
+
+  /** Write the checked battery options: the key and account are resolved. */
+  async function writeBatteryOptions(key, account, checked) {
     const written = [];
     for (const entry of checked) {
       const reply = await post(key, `/inverter/${encodeURIComponent(account.serial)}/settings/${entry.id}/write`, {
@@ -599,6 +610,12 @@ function createGivEnergyClient(options) {
     const key = requireKey();
     const account = await resolveAccount(key);
     if (!account.ok) throw new Error(account.error);
+    const saved = await writePreset(key, account, presetId, enabled, slots);
+    return Object.assign({ ok: true, presetId }, saved);
+  }
+
+  /** The preset write itself: the key and account are already resolved. */
+  async function writePreset(key, account, presetId, enabled, slots) {
     const reply = await post(
       key,
       `/inverter/${encodeURIComponent(account.serial)}/presets/${presetId}`,
@@ -609,7 +626,7 @@ function createGivEnergyClient(options) {
     const refused = refusalOf(reply);
     if (refused) throw new Error(`GivEnergy did not accept the ${presetId} schedule: ${refused}`);
     log(`givenergy: saved ${presetId} (${enabled ? 'enabled' : 'disabled'}, ${slots.length} slots)`);
-    return { ok: true, presetId, enabled, slots };
+    return { enabled, slots };
   }
 
   /** Setting 106 is solar charging: 2 on, 0 off. */
@@ -882,18 +899,31 @@ function createGivEnergyClient(options) {
         `The operating range is wrong: reserve (${reserve}%) is above cutoff (${cutoff}%). Set reserve at or below cutoff.`
       );
     }
-    /* Both writers validate again, so nothing reaches the cloud on a typo. */
-    const slot = await savePreset('timed-charge', {
-      enabled: Boolean(values && values.enabled),
-      slots: [{ start_time: start, end_time: end, percent_limit: target }],
-    });
-    const battery = await saveBatteryOptions({ reserve, cutoff });
-    log(`givenergy: published slot 1 and the operating range to the portal`);
+    /* One account lookup for all three writes: the preset and the two
+       settings go out with the same serial. */
+    const key = requireKey();
+    const account = await resolveAccount(key);
+    if (!account.ok) throw new Error(account.error);
+    const calls = (account.cached ? 0 : 1) + 1 + 2;
+    const slot = await writePreset(key, account, 'timed-charge', Boolean(values && values.enabled), [
+      { start_time: start, end_time: end, percent_limit: target },
+    ]);
+    const battery = await writeBatteryOptions(key, account, planBatteryOptions({ reserve, cutoff }));
+    log(`givenergy: published slot 1 and the operating range to the portal (${calls} calls)`);
     return {
       ok: true,
+      calls,
       written: ['Timed charge slot 1', ...battery.written.map((entry) => entry.field)],
       slot,
     };
+  }
+
+  /** How many API calls publishing will spend right now: one account lookup
+      (none when it is cached) plus the preset and two settings writes. */
+  function publishCost() {
+    const key = apiKey();
+    const cached = Boolean(key) && deviceCache.key === key && Date.now() - deviceCache.at < DEVICE_CACHE_MS;
+    return (cached ? 0 : 1) + 3;
   }
 
   async function read() {
@@ -1131,6 +1161,7 @@ function createGivEnergyClient(options) {
     localSaveCharge,
     localSaveBattery,
     publishSettings,
+    publishCost,
   };
 }
 

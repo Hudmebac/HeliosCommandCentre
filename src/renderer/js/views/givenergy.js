@@ -481,8 +481,14 @@ export function render(host, app) {
   }
 
   async function publishToPortal() {
+    let cost = 4;
+    try {
+      cost = await api.givenergy.publishCost();
+    } catch {
+      /* Keep the confirmation honest even if the count cannot be read. */
+    }
     const confirmed = await confirmDialog(
-      `Publish to the GivEnergy portal: slot 1 ${localChargeDraft.start || '?'} → ${localChargeDraft.end || '?'} (${localChargeDraft.enabled ? 'enabled' : 'disabled'}, target ${localChargeDraft.targetSoc || '?'}%), reserve ${localBatteryDraft.reserve || '?'}%, cutoff ${localBatteryDraft.cutoff || '?'}%? This writes through the cloud and spends about 4 of the token’s 48 calls a day.`
+      `Publish to the GivEnergy portal: slot 1 ${localChargeDraft.start || '?'} → ${localChargeDraft.end || '?'} (${localChargeDraft.enabled ? 'enabled' : 'disabled'}, target ${localChargeDraft.targetSoc || '?'}%), reserve ${localBatteryDraft.reserve || '?'}%, cutoff ${localBatteryDraft.cutoff || '?'}%? This writes through the cloud and spends ${cost} of the token’s 48 calls a day.`
     );
     if (!confirmed) return;
     try {
@@ -552,7 +558,7 @@ export function render(host, app) {
           h(
             'div',
             { class: 'hint' },
-            'Writes slot 1, the reserve and the cutoff through the cloud, as the portal’s own pages do. This spends about 4 of the token’s 48 calls a day.'
+            'Writes slot 1, the reserve and the cutoff through the cloud, as the portal’s own pages do: one account lookup for all three writes. The confirmation quotes the exact number of the token’s 48 calls a day.'
           ),
           h(
             'div',
