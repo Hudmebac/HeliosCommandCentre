@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src http: https:; child-src http: https:;"
+    />
+    <title>Helios Command Centre</title>
+    <link rel="stylesheet" href="css/app.css" />
+  </head>
+  <body>
+    <div class="boot-splash" id="boot-splash">
+      <div class="boot-mark">◈</div>
+      <div class="boot-title">Helios</div>
+      <div class="boot-sub">Command Centre</div>
+    </div>
+
+    <div class="app-shell" id="app-shell" hidden>
+      <aside class="sidebar" id="sidebar">
+        <div class="brand">
+          <div class="brand-mark">◈</div>
+          <div class="brand-text">
+            <strong>HELIOS</strong>
+            <span>Command Centre</span>
+          </div>
+        </div>
+
+        <nav class="nav" aria-label="Primary">
+          <button class="nav-item" data-nav="dashboard"><span class="nav-glyph">◎</span>Dashboards</button>
+          <button class="nav-item" data-nav="devices"><span class="nav-glyph">▤</span>Devices</button>
+          <button class="nav-item" data-nav="alexa"><span class="nav-glyph">◉</span>Alexa</button>
+          <button class="nav-item" data-nav="discovery"><span class="nav-glyph">⌖</span>Discovery</button>
+          <button class="nav-item" data-nav="studio"><span class="nav-glyph">✧</span>Widget Studio</button>
+          <button class="nav-item" data-nav="plugins"><span class="nav-glyph">⌬</span>Plugins</button>
+          <button class="nav-item" data-nav="ai"><span class="nav-glyph">◍</span>Helios AI</button>
+          <button class="nav-item" data-nav="recovery"><span class="nav-glyph">⟲</span>Recovery</button>
+          <button class="nav-item" data-nav="settings"><span class="nav-glyph">⚙</span>Settings</button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="pill-row">
+            <span class="pill" id="status-auth">owner</span>
+            <span class="pill" id="status-ai">AI …</span>
+          </div>
+          <div class="sidebar-metrics" id="status-metrics">—</div>
+          <button class="ghost small" id="btn-theme-toggle">Toggle theme</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div class="crumbs">
+            <span class="crumb-root">Helios</span>
+            <span class="crumb-sep">/</span>
+            <span id="view-title">Dashboards</span>
+          </div>
+          <div class="topbar-actions">
+            <button class="cmd-button" id="btn-command">
+              <span>Search or run a command</span>
+              <kbd>Ctrl K</kbd>
+            </button>
+            <button class="ghost" id="btn-new-window" title="Open a second console window">New window</button>
+            <button class="ghost" id="btn-fit" title="Fill this monitor without hiding the window frame">Fit to screen</button>
+            <button class="ghost" id="btn-fullscreen" title="Toggle full screen (F11)">Fullscreen</button>
+          </div>
+        </header>
+
+        <section class="view" id="view" tabindex="-1"></section>
+      </main>
+    </div>
+
+    <div id="modal-root" class="modal-root" hidden></div>
+    <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

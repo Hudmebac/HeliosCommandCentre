@@ -1,0 +1,525 @@
+'use strict';
+/**
+ * Helios Command Centre — main process.
+ *
+ * Boot order: paths → encrypted secret store → state → audit → plugins →
+ * services → IPC → window. Every step is local; the app opens no listening
+ * socket and contacts only the device endpoints the operator configures.
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { app, BrowserWindow, session, protocol, net } = require('electron');
+
+// The renderer is served from a privileged app:// origin. ES modules cannot be
+// loaded from file:// (opaque origin), and a private scheme keeps the console
+// off any listening socket.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'app',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+  },
+]);
+
+const paths = require('./paths');
+const { createStore } = require('./store');
+const { createAuditLog } = require('./audit');
+const { createSecretStore } = require('./secrets');
+const { createAuth } = require('./authz');
+const { createPluginRegistry } = require('./plugins/registry');
+const { createMqttManager } = require('./mqtt-manager');
+const { createDataSourceService } = require('./datasource');
+const { createTelemetry } = require('./telemetry');
+const { createAiService } = require('./ai');
+const { createRecoveryService } = require('./recovery');
+const { createAlexaAccount } = require('./alexa-account');
+const { createIpcLayer } = require('./ipc');
+const windows = require('./window');
+const schema = require('../shared/schema');
+
+const isSmoke = process.argv.includes('--smoke');
+const isDev = process.argv.includes('--dev');
+
+let mainWindow = null;
+const bootStartedAt = Date.now();
+let services = null;
+
+function log(message) {
+  if (isDev || isSmoke) process.stdout.write(`[helios] ${message}\n`);
+}
+
+function installAppProtocol() {
+  const rendererRoot = path.resolve(windows.RENDERER_DIR);
+  protocol.handle('app', (request) => {
+    let target;
+    try {
+      target = new URL(request.url);
+    } catch {
+      return new Response('bad request', { status: 400 });
+    }
+    if (target.host !== 'helios') return new Response('not found', { status: 404 });
+    if (target.pathname === '/favicon.ico') return new Response(null, { status: 204 });
+    const relative = decodeURIComponent(target.pathname).replace(/^\/+/, '') || 'index.html';
+    const resolved = path.resolve(rendererRoot, relative);
+    if (resolved !== rendererRoot && !resolved.startsWith(`${rendererRoot}${path.sep}`)) {
+      return new Response('forbidden', { status: 403 });
+    }
+    if (!fs.existsSync(resolved)) {
+      log(`app:// missing file: ${relative}`);
+      return new Response(`not found: ${relative}`, { status: 404 });
+    }
+    log(`app:// ${relative}`);
+    const MIME = {
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'text/javascript; charset=utf-8',
+      '.mjs': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.png': 'image/png',
+      '.woff2': 'font/woff2',
+    };
+    const body = fs.readFileSync(resolved);
+    return new Response(new Uint8Array(body), {
+      status: 200,
+      headers: {
+        'content-type': MIME[path.extname(resolved).toLowerCase()] || 'application/octet-stream',
+        'cache-control': 'no-store',
+      },
+    });
+  });
+}
+
+function hardenSession(targetSession) {
+  targetSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  targetSession.setPermissionCheckHandler(() => false);
+  targetSession.setDisplayMediaRequestHandler((_request, callback) => callback({}));
+}
+
+function hardenWebContents(contents, appRoot) {
+  contents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      // External links open in the user's browser, never in an uncontrolled window.
+      require('electron').shell.openExternal(url).catch(() => {});
+    }
+    return { action: 'deny' };
+  });
+  contents.on('will-navigate', (event, url) => {
+    const target = new URL(url);
+    if (target.protocol === 'app:' && target.host === 'helios') return;
+    event.preventDefault();
+    if (/^https?:/i.test(url)) require('electron').shell.openExternal(url).catch(() => {});
+  });
+  void appRoot;
+  contents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    const url = String(params.src || '');
+    if (!/^https?:\/\//i.test(url)) {
+      event.preventDefault();
+      return;
+    }
+    const host = (() => {
+      try {
+        return new URL(url).hostname;
+      } catch {
+        return '';
+      }
+    })();
+    if (host === '169.254.169.254') event.preventDefault();
+    if (!params.partition || !/^(persist:)?helios-embed-/.test(params.partition)) {
+      params.partition = `persist:helios-embed-${host.replace(/[^a-z0-9.-]/gi, '_') || 'default'}`;
+    }
+    try {
+      hardenSession(session.fromPartition(params.partition));
+    } catch {
+      /* the guest still runs sandboxed even if its session cannot be hardened */
+    }
+  });
+}
+
+async function boot() {
+  paths.ensureDirs();
+  const store = createStore({ statePath: paths.STATE_PATH, backupDir: paths.BACKUP_DIR, keep: 60 });
+  const audit = createAuditLog({ file: paths.AUDIT_PATH });
+  const secrets = createSecretStore({ file: paths.SECRETS_PATH, safeStorage: require('electron').safeStorage });
+  const auth = createAuth({
+    readSecurity: () => store.get().settings.security,
+    writeSecurity: (security) => {
+      store.update((state) => {
+        state.settings.security = Object.assign(state.settings.security || {}, security);
+      }, { reason: 'security-settings', snapshot: false });
+    },
+  });
+
+  const state0 = store.get();
+  const registryHolder = { current: null };
+  const buildRegistry = (allowUserPlugins) =>
+    createPluginRegistry({ pluginDir: paths.PLUGIN_DIR, allowUserPlugins });
+
+  const mqtt = createMqttManager({ secrets, log });
+  const http = require('./http');
+  const datasource = createDataSourceService({ http, mqtt, log });
+  const telemetryListeners = [];
+  const telemetry = createTelemetry({
+    store,
+    registry: {
+      status: (device, ctx) => registryHolder.current.status(device, ctx),
+    },
+    makeContext: (device) => makeContext(device),
+    emit: (channel, payload) => {
+      if (channel === 'helios:telemetry') for (const listener of telemetryListeners) listener(payload.device);
+    },
+  });
+  const ai = createAiService({ store, log });
+  const recovery = createRecoveryService({ store, dataDir: paths.DATA_DIR, exportDir: paths.EXPORT_DIR });
+  const alexaAccount = createAlexaAccount({ store, secrets, audit, log });
+
+  function makeContext(device) {
+    return {
+      http,
+      secrets,
+      settings: store.get().settings,
+      mqtt,
+      log,
+      saveDeviceSecret(currentDevice, label, value) {
+        const meta = secrets.set(label, value, { scope: `device:${currentDevice.id}` });
+        store.update((state) => {
+          const target = state.devices.find((entry) => entry.id === currentDevice.id);
+          if (target) target.credentialId = meta.id;
+        }, { reason: 'device-pairing-key', snapshot: false });
+        return meta.id;
+      },
+      patchDevice(deviceId, patch) {
+        store.update((state) => {
+          const target = state.devices.find((entry) => entry.id === deviceId);
+          if (target) Object.assign(target, patch);
+        }, { reason: 'device-patch', snapshot: false });
+      },
+    };
+  }
+
+  registryHolder.current = buildRegistry(state0.settings.allowUserPlugins);
+
+  function reloadPlugins(allow) {
+    registryHolder.current = buildRegistry(allow);
+    return { loaded: registryHolder.current.ids() };
+  }
+
+  const getWindows = () => BrowserWindow.getAllWindows();
+
+  const container = {
+    appVersion: app.getVersion(),
+    store, audit, auth, secrets, registry: registryHolder.current, mqtt, datasource,
+    telemetry, ai, recovery, alexaAccount, paths, log,
+    getWindows,
+    reloadPlugins,
+    openPopout: (options) => windows.createPopoutWindow(options),
+    openMainWindow: () => createWindow(),
+    onTelemetry: (listener) => telemetryListeners.push(listener),
+    appMetrics: () => ({
+      startupMs: bootStartedAt ? Date.now() - bootStartedAt : null,
+      memoryMb: Math.round(process.memoryUsage().rss / 1024 / 1024),
+      heapUsedMb: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
+      uptimeSec: Math.round(process.uptime()),
+      windows: getWindows().length,
+      dataDir: paths.DATA_DIR,
+    }),
+  };
+
+  // Keep the registry reference current for the IPC layer.
+  Object.defineProperty(container, 'registry', {
+    get: () => registryHolder.current,
+    enumerable: true,
+  });
+
+  createIpcLayer(container);
+  alexaAccount.restore();
+
+  telemetry.setIntervalMs(state0.settings.telemetryIntervalMs);
+  telemetry.start(state0.settings.telemetryIntervalMs);
+  if (state0.settings.allowUserPlugins) {
+    log(`user plugins enabled: ${registryHolder.current.diagnostics().loaded}`);
+  }
+  services = { store, telemetry, mqtt, registryHolder, alexaAccount };
+  return container;
+}
+
+function createWindow(options) {
+  mainWindow = windows.createMainWindow(options || {});
+  const appRoot = path.join(__dirname, '..', '..', 'src', 'renderer');
+  hardenWebContents(mainWindow.webContents, appRoot);
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+  return mainWindow;
+}
+
+function installGlobalSecurity() {
+  hardenSession(session.defaultSession);
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    if (details.url.startsWith('app://') || details.url.startsWith('file://')) {
+      callback({
+        responseHeaders: Object.assign({}, details.responseHeaders, {
+          'Content-Security-Policy': [
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src http: https:;",
+          ],
+        }),
+      });
+      return;
+    }
+    callback({ responseHeaders: details.responseHeaders });
+  });
+  app.on('web-contents-created', (_event, contents) => {
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.on('will-navigate', (event, url) => {
+      const allowed = ['app://', 'file://', 'https://', 'http://'];
+      if (!allowed.some((prefix) => url.startsWith(prefix))) event.preventDefault();
+    });
+  });
+}
+
+if (!app.requestSingleInstanceLock() && !isSmoke) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    try {
+      installGlobalSecurity();
+      installAppProtocol();
+      const container = await boot();
+      const window = createWindow({ hidden: isSmoke });
+      if (isSmoke) {
+        const result = await runSmokeTest(window, container);
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        app.exit(result.ok ? 0 : 1);
+        return;
+      }
+      if (isDev) window.webContents.openDevTools({ mode: 'detach' });
+    } catch (error) {
+      process.stderr.write(`[helios] boot failed: ${error.stack || error.message}\n`);
+      app.exit(1);
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+
+  app.on('before-quit', () => {
+    if (services) {
+      services.telemetry.stop();
+      services.mqtt.closeAll();
+      services.alexaAccount.stop();
+    }
+  });
+}
+
+/** Headless verification used by `npm run smoke`. */
+async function runSmokeTest(window, container) {
+  const checks = [];
+  const add = (name, ok, detail) => checks.push({ name, ok: Boolean(ok), detail: detail === undefined ? '' : String(detail) });
+  const consoleMessages = [];
+  window.webContents.on('console-message', (...args) => {
+    const event = args[0] || {};
+    const message = typeof event === 'object' && event.message !== undefined ? event.message : args[1];
+    const source = typeof event === 'object' && event.sourceId !== undefined ? event.sourceId : args[4];
+    if (message) consoleMessages.push(`${message}${source ? ` (${source})` : ''}`);
+  });
+  window.webContents.on('preload-error', (_event, preloadPath, error) => {
+    consoleMessages.push(`preload-error ${preloadPath}: ${error.message}`);
+  });
+  window.webContents.on('did-fail-load', (_event, code, description, url) => {
+    consoleMessages.push(`did-fail-load ${code} ${description} ${url}`);
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('renderer did not finish loading in 20s')), 20000);
+      window.webContents.once('did-finish-load', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      window.webContents.once('did-fail-load', (_event, code, description) => {
+        clearTimeout(timer);
+        reject(new Error(`load failed: ${code} ${description}`));
+      });
+    });
+    add('renderer loaded', true);
+
+    // Wait for the async bootstrap to finish so the checks inspect real UI.
+    const hydrated = await new Promise((resolve) => {
+      let tries = 0;
+      const timer = setInterval(async () => {
+        tries += 1;
+        try {
+          const ready = await window.webContents.executeJavaScript('window.__heliosReady === true');
+          if (ready) {
+            clearInterval(timer);
+            resolve(true);
+            return;
+          }
+        } catch {
+          /* keep polling until the timeout */
+        }
+        if (tries > 80) {
+          clearInterval(timer);
+          resolve(false);
+        }
+      }, 250);
+    });
+    add('renderer hydrated', hydrated);
+
+    const dom = await window.webContents.executeJavaScript(`(() => ({
+      bridge: typeof window.helios === 'object',
+      title: document.title,
+      navItems: document.querySelectorAll('[data-nav]').length,
+      hasSidebar: Boolean(document.querySelector('.sidebar')),
+      hasCanvas: Boolean(document.querySelector('#view')),
+      bodyText: document.body.innerText.slice(0, 120)
+    }))()`);
+    add('preload bridge exposed', dom.bridge, dom.title);
+    add('navigation rendered', dom.navItems >= 6, `${dom.navItems} nav items`);
+    add('shell mounted', dom.hasSidebar && dom.hasCanvas, dom.bodyText.replace(/\s+/g, ' '));
+    const stub = require('node:http').createServer((req, res) => {
+      if (req.url === '/api/status') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ power: 'on', volume: 4 }));
+        return;
+      }
+      if (req.url === '/') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<html><title>Smoke Bridge</title></html>');
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('no');
+    });
+    await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
+    const stubPort = stub.address().port;
+    const viewProbe = [];
+    for (const name of ['dashboard', 'devices', 'alexa', 'discovery', 'studio', 'plugins', 'ai', 'recovery', 'settings']) {
+      const probe = await window.webContents.executeJavaScript(
+        "(async () => { const button = document.querySelector('[data-nav=\"" + name + "\"]'); if (!button) return { name: '" + name + "', error: 'nav button missing' }; button.click(); await new Promise((resolve) => setTimeout(resolve, 350)); const host = document.getElementById('view'); const text = host ? host.innerText : ''; const placeholders = []; if (/(^|\\n)\\s*null\\s*($|\\n)/.test(text)) placeholders.push('null'); if (/\\bundefined\\b/.test(text)) placeholders.push('undefined'); if (/\\bNaN\\b/.test(text)) placeholders.push('NaN'); return { name: '" + name + "', length: text.length, placeholders }; })()"
+      );
+      viewProbe.push(probe);
+    }
+    await window.webContents.executeJavaScript("document.querySelector('[data-nav=\"dashboard\"]')?.click()");
+    const brokenViews = viewProbe.filter((view) => view.error || !view.length || view.placeholders.length);
+    add(
+      'every view renders clean text',
+      !brokenViews.length,
+      brokenViews.length ? JSON.stringify(brokenViews) : viewProbe.map((view) => view.name + ':' + view.length).join(' ')
+    );
+    const editor = await window.webContents.executeJavaScript("(async () => { document.querySelector('[data-nav=\"devices\"]').click(); await new Promise((r) => setTimeout(r, 300)); const buttons = [...document.querySelectorAll('#view button')]; const add = buttons.find((b) => b.textContent.trim() === 'Add a device manually' || b.textContent.trim() === 'Add device'); if (!add) return { error: 'add button missing' }; add.click(); await new Promise((r) => setTimeout(r, 300)); const root = document.getElementById('modal-root'); const modal = root.querySelector('.modal'); if (!modal) return { error: 'modal missing', rootDisplay: getComputedStyle(root).display }; const style = getComputedStyle(modal); const box = modal.getBoundingClientRect(); const input = modal.querySelector('input'); const result = { title: (modal.querySelector('h2') || {}).textContent || '', text: modal.innerText.slice(0, 260), inputs: modal.querySelectorAll('input').length, selects: modal.querySelectorAll('select').length, width: box.width, height: box.height, background: style.backgroundImage.slice(0, 60), color: style.color, inputBackground: input ? getComputedStyle(input).backgroundColor : 'none' }; document.querySelector('[data-nav=\"dashboard\"]').click(); const closer = modal.querySelector('.modal-head .icon-btn'); if (closer) closer.click(); return result; })()");
+    add('device editor opens with fields', Boolean(editor && !editor.error && editor.inputs >= 8 && editor.height > 200), JSON.stringify(editor).slice(0, 450));
+    const cam720Editor = await window.webContents.executeJavaScript("(async () => { document.querySelector('[data-nav=\"devices\"]').click(); await new Promise((r) => setTimeout(r, 300)); const opener = [...document.querySelectorAll('#view button')].find((b) => b.textContent.trim() === 'Connect Cam720 camera'); if (!opener) return { error: 'Cam720 button missing' }; opener.click(); await new Promise((r) => setTimeout(r, 300)); const modal = document.querySelector('#modal-root .modal'); if (!modal) return { error: 'Cam720 modal missing' }; const labels = [...modal.querySelectorAll('.field label')].map((node) => node.textContent.trim()); const result = { title: (modal.querySelector('h2') || {}).textContent || '', labels, inputs: modal.querySelectorAll('input').length, selects: modal.querySelectorAll('select').length, text: modal.innerText.slice(0, 360) }; const closer = modal.querySelector('.modal-head .icon-btn'); if (closer) closer.click(); document.querySelector('[data-nav=\"dashboard\"]')?.click(); return result; })()");
+    const cam720Fields = ['Camera name', 'Camera IP / host', 'Local username', 'Local password'];
+    add(
+      'Cam720 setup opens with credential fields',
+      Boolean(cam720Editor && !cam720Editor.error && cam720Fields.every((label) => cam720Editor.labels.includes(label)) && cam720Editor.inputs >= 5 && cam720Editor.selects >= 1),
+      JSON.stringify(cam720Editor).slice(0, 500)
+    );
+    let overlay = null;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      overlay = await window.webContents.executeJavaScript(`(() => {
+        const modal = document.getElementById('modal-root');
+        const width = window.innerWidth;
+        const height = window.innerHeight;
+        const blockers = [];
+        const probes = [[0.5, 0.5], [0.08, 0.5], [0.5, 0.92], [0.92, 0.1], [0.5, 0.04]];
+        for (const probe of probes) {
+          const hit = document.elementFromPoint(width * probe[0], height * probe[1]);
+          const id = hit ? hit.id : '';
+          if (id === 'modal-root' || id === 'toast-root' || id === 'boot-splash') blockers.push(id);
+        }
+        return {
+          modalHidden: modal ? modal.hidden : null,
+          modalDisplay: modal ? getComputedStyle(modal).display : 'missing',
+          splashPresent: Boolean(document.getElementById('boot-splash')),
+          blockers
+        };
+      })()`);
+      if (!overlay.splashPresent) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    add(
+      'UI not covered by overlay',
+      overlay.modalDisplay === 'none' && !overlay.blockers.length && !overlay.splashPresent,
+      JSON.stringify(overlay)
+    );
+    const reverseUi = await window.webContents.executeJavaScript("(async () => { document.querySelector('[data-nav=\"devices\"]').click(); await new Promise((r) => setTimeout(r, 300)); const opener = [...document.querySelectorAll('#view button')].find((b) => b.textContent.trim() === 'Reverse-engineer a host'); if (!opener) return { error: 'reverse button missing' }; opener.click(); await new Promise((r) => setTimeout(r, 250)); const modal = document.querySelector('#modal-root .modal'); if (!modal) return { error: 'reverse modal missing' }; const inputs = modal.querySelectorAll('input'); inputs[0].value = '127.0.0.1'; inputs[1].value = '" + stubPort + "'; const analyseButton = [...modal.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Analyse host'); analyseButton.click(); let text = ''; for (let i = 0; i < 40; i += 1) { await new Promise((r) => setTimeout(r, 200)); text = modal.innerText; if (text.includes('answered on') || text.includes('did not answer')) break; } const controls = [...modal.querySelectorAll('button')].filter((b) => b.textContent.trim().startsWith('Add device with')).map((b) => b.textContent.trim()); const closer = modal.querySelector('.modal-head .icon-btn'); if (closer) closer.click(); document.querySelector('[data-nav=\"dashboard\"]').click(); return { text: text.slice(0, 400), controls }; })()");
+    add(
+      'reverse engineering finds controls from the UI',
+      Boolean(reverseUi && !reverseUi.error && reverseUi.controls.length && reverseUi.controls[0].includes('2 control')),
+      JSON.stringify(reverseUi).slice(0, 900)
+    );
+    const confirmFlow = await window.webContents.executeJavaScript("(async () => { try { const ui = await import('/js/ui.js'); const pending = ui.confirmDialog('smoke confirm'); await new Promise((r) => setTimeout(r, 150)); const modal = document.querySelector('#modal-root .modal'); if (!modal) return { error: 'confirm modal missing' }; const button = [...modal.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Confirm'); if (!button) return { error: 'confirm button missing' }; button.click(); const value = await pending; return { value }; } catch (error) { return { error: String(error && error.message ? error.message : error) }; } })()");
+    add(
+      'confirmation dialog resolves true on Confirm',
+      Boolean(confirmFlow && confirmFlow.value === true),
+      JSON.stringify(confirmFlow)
+    );
+    stub.close();
+
+    // Exercise the real preload -> IPC -> window path. guard() passes payload
+    // first and the IPC event second, which is easy to get wrong here.
+    const windowApi = await window.webContents.executeJavaScript("(async () => { try { return await window.helios.windows.fitToScreen(); } catch (error) { return { error: String(error && error.message ? error.message : error) }; } })()");
+    add(
+      'fit-to-screen bridge works',
+      Boolean(windowApi && windowApi.ok && windowApi.fitted && windowApi.bounds && windowApi.bounds.width > 0),
+      JSON.stringify(windowApi).slice(0, 300)
+    );
+
+    const state = container.store.get();
+    add('state schema valid', schema.validateState(state).length === 0, `${state.dashboards.length} dashboards`);
+    add('plugins loaded', container.registry.list().length >= 10, `${container.registry.list().length} plugins`);
+    add('audit writable', Boolean(container.audit.append({ action: 'smoke-test', role: 'owner', result: 'ok' })));
+    add('secrets backend', true, container.secrets.diagnose().backend + (container.secrets.available() ? ' (available)' : ' (unavailable)'));
+
+    const aiStatus = await container.ai.status();
+    add('AI probe completed', true, `${aiStatus.reachable ? 'online' : 'offline'}: ${aiStatus.detail || ''}`);
+    const proposal = container.ai.proposeWidget('show the camera by the front door');
+    add('widget proposal', proposal.ok && proposal.widget.kind === 'camera', proposal.widget.kind);
+
+    const diagnostics = await window.webContents.executeJavaScript(`(() => ({
+      moduleRan: Array.isArray(window.__heliosErrors),
+      readyFlag: window.__heliosReady === true,
+      bootMs: window.__heliosBootMs || null,
+      splashPresent: Boolean(document.getElementById('boot-splash')),
+      viewChildren: document.getElementById('view') ? document.getElementById('view').children.length : -1,
+      dashTabs: document.querySelectorAll('.dash-tab').length,
+      bridgeKeys: window.helios ? Object.keys(window.helios).length : 0,
+      resources: performance.getEntriesByType('resource').map((entry) => entry.name.replace('app://helios', '')).slice(0, 12),
+      errors: window.__heliosErrors || []
+    }))()`);
+    checks.push({ name: 'renderer diagnostics', ok: true, diagnostic: true, detail: JSON.stringify(diagnostics) });
+    const process_metrics = container.appMetrics();
+    checks.push({
+      name: 'process metrics (diagnostic)',
+      ok: true,
+      diagnostic: true,
+      detail: `main rss ${process_metrics.memoryMb} MB · heap ${process_metrics.heapUsedMb} MB · main uptime ${process_metrics.uptimeSec}s · windows ${process_metrics.windows}`,
+    });
+    if (consoleMessages.length) {
+      checks.push({ name: 'renderer console (diagnostic)', ok: true, diagnostic: true, detail: consoleMessages.slice(0, 8).join(' | ') });
+    }
+    const errors = diagnostics.errors;
+    add('no renderer errors', !errors.length && hydrated, errors.slice(0, 3).join(' | '));
+    return { ok: checks.every((check) => check.ok), checks };
+  } catch (error) {
+    add('smoke test', false, error.message);
+    return { ok: false, checks };
+  }
+}
