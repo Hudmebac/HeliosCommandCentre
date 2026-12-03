@@ -671,6 +671,29 @@ export function render(host, app) {
     }
   }
 
+  /** Real half-hourly flows replace the entered share; a refused read
+      leaves the fields exactly as they were. */
+  async function useFlows() {
+    try {
+      const usage = await api.givenergy.flows({
+        from: tariff.from,
+        to: tariff.to,
+        cheapStart: tariff.cheapStart,
+        cheapEnd: tariff.cheapEnd,
+      });
+      tariff.importKwh = String(usage.importedKwh);
+      tariff.cheapKwh = String(usage.cheapKwh);
+      tariff.exportKwh = String(usage.exportedKwh);
+      toast(
+        `${usage.points} half-hourly points: ${usage.cheapKwh} kWh inside the cheap window over ${usage.days} day${usage.days === 1 ? '' : 's'}.`,
+        'ok'
+      );
+      await calculateTariff();
+    } catch (error) {
+      toast(`${error.message} The share you entered is unchanged.`, 'error');
+    }
+  }
+
   async function saveTariff() {
     try {
       const ui = await api.ui.update({ givenergyTariff: tariff });
@@ -722,6 +745,16 @@ export function render(host, app) {
       );
     const result = tariffResult;
     const todayKnown = today.gridImport !== undefined || today.gridExport !== undefined;
+    const windowHours = (() => {
+      const from = String(tariff.cheapStart || '').match(/^(\d{1,2}):(\d{2})$/);
+      const to = String(tariff.cheapEnd || '').match(/^(\d{1,2}):(\d{2})$/);
+      if (!from || !to) return null;
+      const start = Number(from[1]) * 60 + Number(from[2]);
+      const end = Number(to[1]) * 60 + Number(to[2]);
+      if (start === end) return null;
+      return Math.round((((end - start + 1440) % 1440) / 60) * 10) / 10;
+    })();
+    const groupTitle = (text) => h('div', { class: 'mono hint' }, text);
     return h(
       'section',
       { class: 'panel' },
@@ -729,7 +762,11 @@ export function render(host, app) {
         'div',
         { class: 'panel-head' },
         h('h2', null, 'Tariff and cost'),
-        h('span', { class: 'badge ok' }, 'no requests')
+        h(
+          'span',
+          { class: 'badge ok' },
+          windowHours ? `${windowHours} h cheap window` : 'no cheap window'
+        )
       ),
       h(
         'div',
@@ -737,8 +774,9 @@ export function render(host, app) {
         h(
           'div',
           { class: 'hint' },
-          'Cost for the period you choose, from the usage you enter. The cheap-window share is the number you enter: this app does not fetch half-hourly history, so it will not guess how much import fell inside the cheap window.'
+          'Cost for the period you choose, from the usage you enter. Leave “of which cheap kWh” blank and the share is spread evenly over the cheap window and labelled estimated; type it and your number wins; Use half-hourly flows reads the real import instead.'
         ),
+        groupTitle('RATES'),
         grid(
           4,
           input('standingPencePerDay', 'Standing charge p/day', { type: 'number', min: 0, step: 0.01 }),
@@ -746,6 +784,7 @@ export function render(host, app) {
           input('cheapPencePerKwh', 'Cheap p/kWh', { type: 'number', min: 0, step: 0.01 }),
           input('exportPencePerKwh', 'Export p/kWh', { type: 'number', min: 0, step: 0.01 })
         ),
+        groupTitle('PERIOD'),
         grid(
           4,
           input('cheapStart', 'Cheap window from', { type: 'time' }),
@@ -753,6 +792,14 @@ export function render(host, app) {
           input('from', 'Period from', { type: 'date' }),
           input('to', 'Period to', { type: 'date' })
         ),
+        h(
+          'div',
+          { class: 'hint' },
+          windowHours
+            ? `The cheap window is ${windowHours} h of 24, so an even spread puts ${Math.round(windowHours * 100 / 24)}% of the import in it.`
+            : 'Set the cheap window to two different times; without it the cheap share is what you enter.'
+        ),
+        groupTitle('USAGE'),
         grid(
           3,
           input('importKwh', 'Grid import kWh', { type: 'number', min: 0, step: 0.01 }),
@@ -767,6 +814,12 @@ export function render(host, app) {
             { class: 'ghost', onclick: () => useTodayReadings() },
             `Use today’s readings${todayKnown ? ` (${today.gridImport || 0} in, ${today.gridExport || 0} out kWh)` : ''}`
           ),
+          h(
+            'button',
+            { class: 'ghost', onclick: () => useFlows() },
+            'Use half-hourly flows'
+          ),
+          h('span', { class: 'hint' }, 'flows cost 1 call'),
           h('button', { class: 'primary', onclick: () => calculateTariff() }, 'Calculate cost'),
           h('button', { class: 'ghost', onclick: () => saveTariff() }, 'Save tariff')
         ),
@@ -777,7 +830,7 @@ export function render(host, app) {
               row('Period', `${result.days} day${result.days === 1 ? '' : 's'}`),
               row(
                 'Import',
-                `${result.importedKwh} kWh — ${result.cheapKwh} cheap at ${tariff.cheapPencePerKwh || 0}p, ${result.standardKwh} standard at ${tariff.standardPencePerKwh || 0}p`
+                `${result.importedKwh} kWh — ${result.cheapKwh} cheap at ${tariff.cheapPencePerKwh || 0}p, ${result.standardKwh} standard at ${tariff.standardPencePerKwh || 0}p${result.estimatedCheap ? ` (cheap share estimated over ${result.windowHours} h)` : ''}`
               ),
               row('Export', `${result.exportedKwh} kWh at ${tariff.exportPencePerKwh || 0}p`),
               row('Import cost', `£${(result.importPence / 100).toFixed(2)}`),
@@ -1296,8 +1349,29 @@ export function render(host, app) {
       const ev = (loaded && loaded.ev) || {};
       const line = (label, value, extra) =>
         h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, value), extra || null);
+      const field = (label, input, button) =>
+        h(
+          'div',
+          { class: 'field', style: { display: 'grid', gap: '6px', minWidth: '0' } },
+          h('span', null, label),
+          h('div', { class: 'widget-actions', style: { gap: '6px' } }, input, button)
+        );
+      const grid = (columns, ...fields) =>
+        h(
+          'div',
+          { class: 'widget-actions', style: { display: 'grid', 'grid-template-columns': `repeat(${columns}, minmax(0, 1fr))`, gap: '12px', 'align-items': 'end' } },
+          ...fields
+        );
       const rows = [];
-      rows.push(line('Status', ev.status || ev.error || '?'));
+      const status = ev.status || ev.error || '?';
+      rows.push(
+        h(
+          'div',
+          { class: 'kv' },
+          h('span', null, 'Status'),
+          h('span', { class: `badge ${/ready|charging|connected|idle|cable/i.test(String(status)) ? 'ok' : 'warn'}` }, status)
+        )
+      );
       if (ev.uuid) {
         rows.push(line('Charger', ev.uuid));
         if (ev.powerLimit) {
@@ -1337,38 +1411,41 @@ export function render(host, app) {
                 ev.plugAndGo ? 'Plug and go off' : 'Plug and go on'
               )
             ),
-            h(
-              'div',
-              { class: 'widget-actions' },
-              h('span', { class: 'hint' }, 'Power limit (A)'),
-              h('input', {
-                type: 'number',
-                min: 6,
-                max: 32,
-                step: 1,
-                value: evPowerDraft,
-                style: { width: '84px' },
-                onchange: (event) => { evPowerDraft = event.target.value; },
-              }),
-              h(
-                'button',
-                { class: 'ghost', onclick: () => evRun('adjust-charge-power-limit', { limit: evPowerDraft }, `Set the charge power limit to ${evPowerDraft || '?'} A`) },
-                'Set power limit'
+            grid(
+              2,
+              field(
+                'Charge power limit, A (6–32)',
+                h('input', {
+                  type: 'number',
+                  min: 6,
+                  max: 32,
+                  step: 1,
+                  value: evPowerDraft,
+                  style: { width: '84px' },
+                  onchange: (event) => { evPowerDraft = event.target.value; },
+                }),
+                h(
+                  'button',
+                  { class: 'ghost', onclick: () => evRun('adjust-charge-power-limit', { limit: evPowerDraft }, `Set the charge power limit to ${evPowerDraft || '?'} A`) },
+                  'Set power limit'
+                )
               ),
-              h('span', { class: 'hint' }, 'Session limit (kWh)'),
-              h('input', {
-                type: 'number',
-                min: 0.1,
-                max: 250,
-                step: 0.1,
-                value: evSessionDraft,
-                style: { width: '92px' },
-                onchange: (event) => { evSessionDraft = event.target.value; },
-              }),
-              h(
-                'button',
-                { class: 'ghost', onclick: () => evRun('set-session-energy-limit', { limit: evSessionDraft }, `Set the session energy limit to ${evSessionDraft || '?'} kWh`) },
-                'Set session limit'
+              field(
+                'Session energy limit, kWh (0.1–250)',
+                h('input', {
+                  type: 'number',
+                  min: 0.1,
+                  max: 250,
+                  step: 0.1,
+                  value: evSessionDraft,
+                  style: { width: '92px' },
+                  onchange: (event) => { evSessionDraft = event.target.value; },
+                }),
+                h(
+                  'button',
+                  { class: 'ghost', onclick: () => evRun('set-session-energy-limit', { limit: evSessionDraft }, `Set the session energy limit to ${evSessionDraft || '?'} kWh`) },
+                  'Set session limit'
+                )
               )
             ),
             h(

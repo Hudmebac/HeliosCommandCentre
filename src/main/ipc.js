@@ -871,6 +871,8 @@ function createIpcLayer(container) {
   // A tariff is arithmetic on the numbers entered: no request, no token.
   expose('helios:givenergy:tariff', guard('app.read', async (payload) =>
     givenergy.tariffCost(payload && payload.values)));
+  expose('helios:givenergy:flows', guard('app.read', async (payload) =>
+    givenergy.flowUsage(payload && payload.values)));
 
   expose('helios:rea:status', guard('app.read', async () => rea.status()));
 

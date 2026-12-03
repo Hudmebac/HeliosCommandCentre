@@ -1039,6 +1039,34 @@ function createGivEnergyClient(options) {
     return Number.isFinite(at.getTime()) ? at : null;
   }
 
+  /** Minutes past midnight for an HH:MM time, or null when it is not one. */
+  function clockMinutes(raw) {
+    const text = String(raw === undefined || raw === null ? '' : raw).trim();
+    if (!/^\d{1,2}:\d{2}$/.test(text)) return null;
+    const [hours, minutes] = text.split(':').map(Number);
+    if (hours > 23 || minutes > 59) return null;
+    return hours * 60 + minutes;
+  }
+
+  /** The cheap window as minutes past midnight, or null when it is not a
+      pair of different times. An overnight window crosses midnight. */
+  function cheapWindow(start, end) {
+    const from = clockMinutes(start);
+    const to = clockMinutes(end);
+    if (from === null || to === null || from === to) return null;
+    return {
+      from,
+      to,
+      minutes: (to - from + 24 * 60) % (24 * 60),
+      overnight: from > to,
+    };
+  }
+
+  function inWindow(minutes, window) {
+    if (window.overnight) return minutes >= window.from || minutes < window.to;
+    return minutes >= window.from && minutes < window.to;
+  }
+
   /** The cost of a period from the usage and a two-rate tariff. */
   async function tariffCost(values) {
     const input = values && typeof values === 'object' ? values : {};
@@ -1051,8 +1079,17 @@ function createGivEnergyClient(options) {
     const cheap = money(input.cheapPencePerKwh, 'Cheap rate (p/kWh)');
     const exportRate = money(input.exportPencePerKwh, 'Export rate (p/kWh)');
     const imported = kwh(input.importKwh, 'Grid import for the period (kWh)');
-    const cheapKwh = kwh(input.cheapKwh, 'Cheap-window import (kWh)');
     const exported = kwh(input.exportKwh, 'Grid export for the period (kWh)');
+    const window = cheapWindow(input.cheapStart, input.cheapEnd);
+    const given =
+      !(input.cheapKwh === undefined || input.cheapKwh === null) && String(input.cheapKwh).trim() !== '';
+    /* A blank share is spread evenly over the window and labelled as such;
+       an entered share is the person's own number. */
+    const estimated = !given && Boolean(window) && imported > 0;
+    const round2 = (value) => Math.round(value * 100) / 100;
+    const cheapKwh = estimated
+      ? round2((imported * window.minutes) / (24 * 60))
+      : kwh(input.cheapKwh, 'Cheap-window import (kWh)');
     if (cheapKwh > imported) {
       throw new Error(
         `The cheap-window import (${cheapKwh} kWh) is more than the whole import (${imported} kWh).`
@@ -1083,6 +1120,80 @@ function createGivEnergyClient(options) {
       totalPounds: round(totalPence / 100),
       effectivePencePerKwh:
         imported > 0 ? round((importPence + standingPence) / imported) : 0,
+      estimatedCheap: estimated,
+      windowHours: window ? round(window.minutes / 60) : null,
+    };
+  }
+
+  /* ------------------------------------------------------ half-hourly flows
+     The inverter's own energy flows carry the import in each half hour, so
+     the cheap share is real instead of entered. One request covers the whole
+     period: the allowance pays a single call, and any failure leaves the
+     entered share untouched. */
+
+  async function flowUsage(values) {
+    requireAllowance('the half-hourly read');
+    const key = requireKey();
+    const input = values && typeof values === 'object' ? values : {};
+    const from = dateOf(input.from);
+    const to = dateOf(input.to);
+    if (!from || !to) throw new Error('The half-hourly split needs a from and a to date, as YYYY-MM-DD.');
+    if (to < from) throw new Error('The period ends before it starts.');
+    const days = Math.round((to - from) / DAY_MS) + 1;
+    if (days > 31) {
+      throw new Error(
+        `The half-hourly split covers at most 31 days per read (${days} asked); enter the share by hand for a longer period.`
+      );
+    }
+    const window = cheapWindow(input.cheapStart, input.cheapEnd);
+    if (!window) {
+      throw new Error('The cheap window needs two different HH:MM times, e.g. 23:00 and 06:00.');
+    }
+    const account = await resolveAccount(key);
+    if (!account.ok) throw new Error(account.error);
+    const reply = await post(key, `/inverter/${encodeURIComponent(account.serial)}/energy-flows`, {
+      start_time: `${String(input.from).trim()} 00:00`,
+      end_time: `${String(input.to).trim()} 23:59`,
+      grouping: 0,
+      types: [2, 3, 4, 6],
+    });
+    if (!reply.ok) throw new Error(describeFailure(reply));
+    const refused = refusalOf(reply);
+    if (refused) throw new Error(refused);
+    const rows = reply.json && Array.isArray(reply.json.data) ? reply.json.data : [];
+    if (!rows.length) {
+      throw new Error('The inverter returned no half-hourly flows for that period; enter the share by hand.');
+    }
+    let importedKwh = 0;
+    let cheapKwh = 0;
+    let exportedKwh = 0;
+    for (const row of rows) {
+      const stamp = String((row && row.start_time) || '');
+      const minutes = clockMinutes(stamp.slice(11, 16));
+      if (minutes === null) continue;
+      const flows = row && row.data && typeof row.data === 'object' ? row.data : {};
+      const amount = (type) => (Number.isFinite(Number(flows[type])) ? Number(flows[type]) : 0);
+      const imported = amount(3) + amount(4);
+      importedKwh += imported;
+      exportedKwh += amount(2) + amount(6);
+      if (inWindow(minutes, window)) cheapKwh += imported;
+    }
+    if (importedKwh <= 0 && exportedKwh <= 0) {
+      throw new Error('The half-hourly flows came back empty for that period; enter the share by hand.');
+    }
+    if (importedKwh > 0 && cheapKwh <= 0) {
+      throw new Error(
+        'No import fell inside the cheap window in those flows; check the window, or enter the share by hand.'
+      );
+    }
+    const round2 = (value) => Math.round(value * 100) / 100;
+    return {
+      ok: true,
+      days,
+      points: rows.length,
+      importedKwh: round2(importedKwh),
+      cheapKwh: round2(cheapKwh),
+      exportedKwh: round2(exportedKwh),
     };
   }
 
@@ -1323,6 +1434,7 @@ function createGivEnergyClient(options) {
     publishSettings,
     publishCost,
     tariffCost,
+    flowUsage,
   };
 }
 

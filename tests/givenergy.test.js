@@ -906,3 +906,148 @@ test('tariff cost: the cheap share cannot exceed the whole import, and dates are
   await assert.rejects(() => client.tariffCost({ importKwh: 5 }), /from and a to date/);
   await assert.rejects(() => client.tariffCost({ cheapPencePerKwh: -1 }), /Cheap rate/);
 });
+
+test('ev commands: each command carries the payload the API expects', async () => {
+  const http = cloud([
+    { match: '/commands/start-charge', json: { data: { code: 0, success: true, message: 'Accepted' } } },
+    { match: '/commands/stop-charge', json: { data: { success: true } } },
+    { match: '/commands/set-plug-and-go', json: { data: { success: true } } },
+    { match: '/commands/adjust-charge-power-limit', json: { data: { success: true } } },
+    { match: '/commands/set-session-energy-limit', json: { data: { success: true } } },
+    { match: '/ev-charger', json: { data: [{ uuid: 'abc-uuid', status: 'ready' }] } },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http });
+  await client.evCommand('start-charge');
+  await client.evCommand('set-plug-and-go', { enabled: true });
+  await client.evCommand('adjust-charge-power-limit', { limit: 16 });
+  await client.evCommand('set-session-energy-limit', { limit: 12.5 });
+  const bodies = http.requests
+    .filter((entry) => entry.method === 'POST' && entry.url.includes('/commands/'))
+    .map((entry) => JSON.parse(entry.body));
+  assert.deepEqual(bodies, [{}, { enabled: true }, { limit: 16 }, { limit: 12.5 }]);
+  await assert.rejects(() => client.evCommand('adjust-charge-power-limit', { limit: 40 }), /between 6 and 32/);
+  await assert.rejects(
+    () => client.evCommand('set-session-energy-limit', { limit: 'many' }),
+    /between 0.1 and 250/
+  );
+});
+
+test('tariff cost: a blank cheap share is spread over the window and labelled estimated', async () => {
+  const client = createGivEnergyClient({ secrets: secretStore('key'), http: cloud([]) });
+  const cost = await client.tariffCost({
+    standardPencePerKwh: 25,
+    cheapPencePerKwh: 10,
+    importKwh: 48,
+    from: '2026-12-01',
+    to: '2026-12-01',
+    cheapStart: '23:00',
+    cheapEnd: '05:00',
+  });
+  assert.equal(cost.estimatedCheap, true);
+  assert.equal(cost.windowHours, 6);
+  assert.equal(cost.cheapKwh, 12);
+  assert.equal(cost.standardKwh, 36);
+  assert.equal(cost.importPence, 1020);
+
+  const typed = await client.tariffCost({
+    cheapPencePerKwh: 10,
+    importKwh: 48,
+    cheapKwh: 3,
+    from: '2026-12-01',
+    to: '2026-12-01',
+    cheapStart: '23:00',
+    cheapEnd: '05:00',
+  });
+  assert.equal(typed.estimatedCheap, false);
+  assert.equal(typed.cheapKwh, 3);
+});
+
+test('half-hourly flows: the cheap share is the real import inside the window', async () => {
+  const http = cloud([
+    { match: '/communication-device', json: account().devices },
+    {
+      match: '/energy-flows',
+      json: {
+        data: [
+          { start_time: '2026-12-01 23:30', data: { 2: 0, 3: 1.5, 4: 0.5, 6: 0 } },
+          { start_time: '2026-12-02 00:30', data: { 3: 2, 4: 0 } },
+          { start_time: '2026-12-02 07:00', data: { 3: 3 } },
+          { start_time: '2026-12-02 12:00', data: { 3: 4, 4: 0 } },
+          { start_time: '2026-12-02 20:00', data: { 2: 1, 6: 0.5, 3: 1 } },
+        ],
+      },
+    },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http });
+  const usage = await client.flowUsage({
+    from: '2026-12-01',
+    to: '2026-12-02',
+    cheapStart: '23:00',
+    cheapEnd: '06:00',
+  });
+  assert.equal(usage.days, 2);
+  assert.equal(usage.points, 5);
+  assert.equal(usage.importedKwh, 12);
+  assert.equal(usage.cheapKwh, 4);
+  assert.equal(usage.exportedKwh, 1.5);
+  const request = http.requests.find((entry) => entry.url.includes('/energy-flows'));
+  assert.equal(request.method, 'POST');
+  assert.deepEqual(JSON.parse(request.body), {
+    start_time: '2026-12-01 00:00',
+    end_time: '2026-12-02 23:59',
+    grouping: 0,
+    types: [2, 3, 4, 6],
+  });
+});
+
+test('half-hourly flows: a long period, a closed window and empty flows are refused with what to do', async () => {
+  const client = createGivEnergyClient({ secrets: secretStore('key'), http: cloud([]) });
+  await assert.rejects(
+    () => client.flowUsage({ from: '2026-01-01', to: '2026-06-01', cheapStart: '23:00', cheapEnd: '06:00' }),
+    /at most 31 days/
+  );
+  await assert.rejects(
+    () => client.flowUsage({ from: '2026-12-01', to: '2026-12-02', cheapStart: '23:00', cheapEnd: '23:00' }),
+    /two different HH:MM times/
+  );
+  const empty = createGivEnergyClient({
+    secrets: secretStore('key'),
+    http: cloud([
+      { match: '/communication-device', json: account().devices },
+      { match: '/energy-flows', json: { data: [] } },
+    ]),
+  });
+  await assert.rejects(
+    () => empty.flowUsage({ from: '2026-12-01', to: '2026-12-02', cheapStart: '23:00', cheapEnd: '06:00' }),
+    /no half-hourly flows/
+  );
+  const daytime = createGivEnergyClient({
+    secrets: secretStore('key'),
+    http: cloud([
+      { match: '/communication-device', json: account().devices },
+      { match: '/energy-flows', json: { data: [{ start_time: '2026-12-02 12:00', data: { 3: 2 } }] } },
+    ]),
+  });
+  await assert.rejects(
+    () => daytime.flowUsage({ from: '2026-12-02', to: '2026-12-02', cheapStart: '23:00', cheapEnd: '06:00' }),
+    /No import fell inside the cheap window/
+  );
+});
+
+test('half-hourly flows: a 429 is reported and the entered share is untouched', async () => {
+  const http = cloud([
+    { match: '/communication-device', json: account().devices },
+    {
+      match: '/energy-flows',
+      status: 429,
+      headers: { 'retry-after': '3600' },
+      body: JSON.stringify({ message: 'You have used today’s fair usage allowance of 48 calls.' }),
+    },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http });
+  await assert.rejects(
+    () => client.flowUsage({ from: '2026-12-01', to: '2026-12-02', cheapStart: '23:00', cheapEnd: '06:00' }),
+    /rate-limited this key/
+  );
+  assert.equal(client.publishCost().blocked, true);
+});
