@@ -172,7 +172,6 @@ function gaugeSvg(value, min, max, warn, crit) {
   return svg;
 }
 
-const HELIOS_CONTROL_URL = 'http://localhost:3000';
 
 function embedWebview(url, label) {
   const view = document.createElement('webview');
@@ -1542,10 +1541,6 @@ const RENDERERS = {
 
   embed(body, widget, ctx) {
     return embedTile(widget, ctx);
-  },
-
-  helioscontrol(body, widget, ctx) {
-    return embedTile(widget, ctx, HELIOS_CONTROL_URL);
   },
 
   __fallback(body, widget, ctx) {

@@ -44,6 +44,9 @@ function statCard(title, value, unit, hint, badge) {
 }
 
 export function render(host, app) {
+  /* A view opens at its top: the local panel is the first thing shown. */
+  const scroller = document.querySelector('main.main');
+  if (scroller) scroller.scrollTop = 0;
   let latest = App.givenergy || null;
   let keyState = App.givenergyKey || null;
   let loading = false;
@@ -54,6 +57,7 @@ export function render(host, app) {
   let publishInfo = null;
   let localBatteryDraft = { reserve: '', cutoff: '' };
   let disposed = false;
+  let opened = false;
 
   const statusHint = h('span', { class: 'hint' }, '');
   const keyPanel = h('div', { class: 'panel' });
@@ -568,8 +572,8 @@ export function render(host, app) {
       const state = (on) => h('span', { class: `badge ${on ? 'ok' : 'warn'}` }, on ? 'enabled' : 'disabled');
       rows.push(line('Timed charge slot 1 · HR 94/95', `${slot1.start || '?'} → ${slot1.end || '?'}`, state(control.enableCharge)));
       rows.push(line('Timed charge slot 2 · HR 31/32', `${control.chargeSlot2.start || '?'} → ${control.chargeSlot2.end || '?'}`, h('span', { class: 'hint' }, 'read-only')));
-      rows.push(line('Timed discharge / export slot 1 · HR 56/57', `${control.dischargeSlot1.start || '?'} → ${control.dischargeSlot1.end || '?'}`, state(control.enableDischarge)));
-      rows.push(line('Timed discharge / export slot 2 · HR 44/45', `${control.dischargeSlot2.start || '?'} → ${control.dischargeSlot2.end || '?'}`, h('span', { class: 'hint' }, 'read-only')));
+      rows.push(line('Timed export slot 1 · HR 56/57', `${control.dischargeSlot1.start || '?'} → ${control.dischargeSlot1.end || '?'}`, state(control.enableDischarge)));
+      rows.push(line('Timed export slot 2 · HR 44/45', `${control.dischargeSlot2.start || '?'} → ${control.dischargeSlot2.end || '?'}`, h('span', { class: 'hint' }, 'read-only')));
       rows.push(line('Battery reserve / cutoff · HR 110/114', `${control.batteryReserve === null ? '?' : control.batteryReserve}% / ${control.batteryCutoff === null ? '?' : control.batteryCutoff}%`));
       rows.push(line('Charge target / capacity · HR 116/55', `${control.chargeTargetSoc === null ? '?' : control.chargeTargetSoc}% / ${control.batteryCapacityAh === null ? '?' : control.batteryCapacityAh} Ah`));
       rows.push(line('Charge / discharge rate · HR 111/112', `${control.chargeRate === null ? '?' : control.chargeRate} / ${control.dischargeRate === null ? '?' : control.dischargeRate}`));
@@ -1174,6 +1178,15 @@ export function render(host, app) {
     drawLocalPanel();
     drawDataPanel();
     drawControlPanel();
+    /* The view opens at the top, where the local panel is: once, after the
+       first paint, so a later refresh does not move the page under anyone. */
+    if (!opened) {
+      opened = true;
+      requestAnimationFrame(() => {
+        const view = document.getElementById('view');
+        if (view) view.scrollTop = 0;
+      });
+    }
   }
 
   host.replaceChildren(
@@ -1187,19 +1200,40 @@ export function render(host, app) {
         h(
           'div',
           { class: 'page-sub' },
-          'Live readings for your inverter, battery, grid and EV charger, plus control of the charge and export schedules, solar charging and the EV charger'
+          'Reads the inverter over the LAN and writes slot 1, the reserve and the cutoff for free — the cloud and token parts are below, and nothing above them needs a token'
         )
       ),
       h('div', { class: 'widget-actions' }, statusHint, refreshButton)
     ),
     localPanel,
-    keyPanel,
     dataPanel,
+    h(
+      'div',
+      {
+        class: 'stack',
+        style: {
+          'border-top': '2px solid rgba(148,163,184,0.25)',
+          'padding-top': '12px',
+          'margin-top': '4px',
+        },
+      },
+      h('h2', null, 'Cloud (token)'),
+      h(
+        'div',
+        { class: 'hint' },
+        'Everything below sends requests to api.givenergy.cloud and spends the token’s 48 calls a day. Everything above it — the register rows, the schedule and battery values and the LAN writes — works on the inverter and spends none.'
+      )
+    ),
+    keyPanel,
     controlPanel
   );
 
   draw();
-  refresh(false);
+  /* One connection at a time: the dongle answers a single request, so the
+     free register rows are read after the live reading, not beside it. */
+  refresh(false).then(() => {
+    if (!disposed) readLocalControl(false);
+  });
   /* A 254-address sweep takes seconds, so show what it is doing meanwhile. */
   const stopProgress = api.events.givenergyProgress((payload) => {
     if (disposed || !payload) return;

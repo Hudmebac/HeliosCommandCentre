@@ -229,4 +229,8 @@ test('every widget kind has fields with unique keys and sane sizes', () => {
     assert.equal(new Set(keys).size, keys.length, `${kind.id} duplicate field keys`);
   }
   assert.ok(schema.WIDGET_KINDS.length >= 18);
+
+  // The Helios Control embed was removed: no kind and no saved view points at it.
+  assert.equal(schema.WIDGET_KINDS.some((kind) => kind.id === 'helioscontrol'), false);
+  assert.equal('heliosControlUrl' in schema.defaultState().ui, false);
 });
