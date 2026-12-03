@@ -751,13 +751,8 @@ function createGivEnergyClient(options) {
   /* ------------------------------------------------- local control (LAN)
      The dongle's holding registers carry the charge slots, the reserve and
      the cutoff, so writes there cost none of the token's 48 calls a day.
-     Nothing is written until the map is verified on this inverter: slot 1
-     must read the known Timed Charge (23:00 → 06:00). */
-  const KNOWN_CHARGE_SLOT = {
-    start: '23:00',
-    end: '06:00',
-    note: 'the Timed Charge this account set for the cheap import rate',
-  };
+     Nothing is written until the registers have been read and the person
+     has checked slot 1 against the portal: verification needs no API. */
 
   function readLocalControlRecord() {
     if (!store) return null;
@@ -819,10 +814,6 @@ function createGivEnergyClient(options) {
       address: host,
       inverter: read.inverter,
       control: read.control,
-      known: KNOWN_CHARGE_SLOT,
-      knownMatch:
-        read.control.chargeSlot1.start === KNOWN_CHARGE_SLOT.start &&
-        read.control.chargeSlot1.end === KNOWN_CHARGE_SLOT.end,
       verified: Boolean(record && record.verified),
       enabled: Boolean(record && record.enabled),
       verifiedAt: (record && record.verifiedAt) || '',
@@ -830,68 +821,23 @@ function createGivEnergyClient(options) {
     };
   }
 
-  /** Verify the map on this inverter before any write is allowed. */
-  /** Verify the map on this inverter before any write is allowed. The portal's
-      own Timed Charge is the truth, because it is what the user sees there and
-      it may have changed since 23:00 → 06:00; when the portal cannot be read,
-      the known charge is used instead. */
-  async function verifyLocalControl() {
-    const state = await localControl();
-    const slot = state.control.chargeSlot1;
-    let portal = null;
-    let portalError = '';
-    try {
-      const schedules = await controlState('schedules');
-      const timed = (schedules.presets || []).find(
-        (preset) => preset.presetId === 'timed-charge' && !preset.error
-      );
-      const first = timed && Array.isArray(timed.slots) ? timed.slots[0] : null;
-      if (first) {
-        portal = {
-          start: first.start_time,
-          end: first.end_time,
-          targetSoc: first.percent_limit,
-          enabled: timed.enabled,
-        };
-      }
-    } catch (error) {
-      /* A spent allowance is the reason, not a wall of text: say when. */
-      portalError =
-        allowance.until > Date.now()
-          ? `the API’s allowance is spent until ${resetLabel(allowance.until)}`
-          : error.message;
-    }
-    const portalMatch = Boolean(portal && portal.start === slot.start && portal.end === slot.end);
-    const knownMatch = slot.start === KNOWN_CHARGE_SLOT.start && slot.end === KNOWN_CHARGE_SLOT.end;
-    if (!portalMatch && !knownMatch) {
-      writeLocalControlRecord({ verified: false, enabled: false });
-      const against = portal
-        ? `the portal reads ${portal.start} → ${portal.end}`
-        : `the portal could not be read (${portalError || 'no schedule'}), and the known Timed Charge is ${KNOWN_CHARGE_SLOT.start} → ${KNOWN_CHARGE_SLOT.end}`;
-      throw new Error(
-        `Nothing will be written locally: slot 1 reads ${slot.start || '?'} → ${slot.end || '?'}, but ${against}. If the inverter is right and the portal shows the same, press “I checked it in the portal”.`
-      );
-    }
-    const record = writeLocalControlRecord({
-      verified: true,
-      matchedBy: portalMatch ? 'portal' : 'known',
-      verifiedAt: state.fetchedAt,
-      inverter: state.inverter,
-      address: state.address,
-      slot1: { start: slot.start, end: slot.end },
-      reserve: state.control.batteryReserve,
-      cutoff: state.control.batteryCutoff,
-    });
-    log(`givenergy: local control verified on ${state.inverter} (slot 1 ${slot.start} → ${slot.end}, matching ${portalMatch ? 'the portal' : 'the known charge'})`);
-    return Object.assign({}, state, { record, matchedBy: record.matchedBy });
-  }
-
-  /** Finish the verification by hand: the values on screen are the portal's
-      own Timed Charge, confirmed by the person using the app. This spends no
-      call, which is the point when the allowance is gone. */
+  /** The whole verification: the free register read, then the person checks
+      slot 1 against the portal and confirms it here. Nothing in this path
+      makes a cloud request, so a spent allowance cannot block the LAN
+      writes, and no register is written before it. */
   async function confirmLocalControl() {
     const state = await localControl();
     const slot = state.control.chargeSlot1;
+    const start = slot.start || '';
+    const end = slot.end || '';
+    /* A pair that is not two times means the map is not the one this app
+       knows, so it is not recorded as verified. */
+    if (!SLOT_TIME.test(start) || !SLOT_TIME.test(end)) {
+      writeLocalControlRecord({ verified: false, enabled: false });
+      throw new Error(
+        `Slot 1 did not decode to two times (${start || '?'} → ${end || '?'}), so the register map is not confirmed. Nothing will be written locally.`
+      );
+    }
     const record = writeLocalControlRecord({
       verified: true,
       matchedBy: 'you',
@@ -919,10 +865,11 @@ function createGivEnergyClient(options) {
         log('givenergy: local control enabled on the existing verification');
         return { ok: true, enabled: true, verified: true };
       }
-      const verified = await verifyLocalControl();
-      writeLocalControlRecord({ enabled: true, verifiedAt: verified.fetchedAt });
-      log('givenergy: local control enabled');
-      return { ok: true, enabled: true, verified: true };
+      /* There is no other way in: the free read and the person's own check
+         are the whole verification, and neither needs the API. */
+      throw new Error(
+        'Nothing is confirmed yet: press Read registers, check slot 1 against the portal, then press “I checked it in the portal”. None of that needs an API call.'
+      );
     }
     writeLocalControlRecord({ enabled: false });
     log('givenergy: local control disabled');
@@ -933,7 +880,7 @@ function createGivEnergyClient(options) {
     const record = readLocalControlRecord();
     if (!record || !record.verified || !record.enabled) {
       throw new Error(
-        'Local control is not enabled: read the registers, check them against the portal, then press Verify and Enable local control.'
+        'Local control is not enabled: read the registers, check slot 1 against the portal, press “I checked it in the portal”, then enable local control.'
       );
     }
     const host = localHostSetting();
@@ -1309,7 +1256,6 @@ function createGivEnergyClient(options) {
     evCommand,
     saveBatteryOptions,
     localControl,
-    verifyLocalControl,
     confirmLocalControl,
     enableLocalControl,
     localSaveCharge,

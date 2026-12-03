@@ -136,7 +136,6 @@ export const api = {
     setSolarCharging: (enabled) => call(bridge.givenergy.setSolarCharging(enabled)),
     evCommand: (command, data) => call(bridge.givenergy.evCommand(command, data)),
     localState: () => call(bridge.givenergy.localState()),
-    localVerify: () => call(bridge.givenergy.localVerify()),
     localConfirm: () => call(bridge.givenergy.localConfirm()),
     localEnable: (enabled) => call(bridge.givenergy.localEnable(enabled)),
     localSaveCharge: (values) => call(bridge.givenergy.localSaveCharge(values)),

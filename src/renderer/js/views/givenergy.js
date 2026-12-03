@@ -407,22 +407,6 @@ export function render(host, app) {
     }
   }
 
-  async function verifyLocalControl() {
-    try {
-      const verified = await api.givenergy.localVerify();
-      localControlValues = verified;
-      localControlError = '';
-      seedLocalDrafts(verified);
-      toast(`Verified: slot 1 reads ${verified.control.chargeSlot1.start} → ${verified.control.chargeSlot1.end}, matching ${verified.matchedBy === 'portal' ? 'the portal' : 'the known Timed Charge'}`, 'ok');
-      await refresh(false);
-    } catch (error) {
-      localControlError = error.message;
-      toast(error.message, 'error');
-    } finally {
-      if (!disposed) drawLocalPanel();
-    }
-  }
-
   async function confirmLocalControl() {
     const control = localControlValues && localControlValues.control;
     const slot = control && control.chargeSlot1;
@@ -450,7 +434,7 @@ export function render(host, app) {
     const record = localRecord();
     if (enabled) {
       const confirmed = await confirmDialog(
-        `Enable local writes? Check these against the portal first — slot 1 ${localChargeDraft.start || '?'} → ${localChargeDraft.end || '?'}, reserve ${localBatteryDraft.reserve || '?'}%, cutoff ${localBatteryDraft.cutoff || '?'}%.${record && record.verified ? '' : ' This also re-reads and verifies the registers.'}`
+        `Enable local writes? Check these against the portal first — slot 1 ${localChargeDraft.start || '?'} → ${localChargeDraft.end || '?'}, reserve ${localBatteryDraft.reserve || '?'}%, cutoff ${localBatteryDraft.cutoff || '?'}%.${record && record.verified ? '' : ' Read the registers and confirm them first; none of this needs an API call.'}`
       );
       if (!confirmed) return;
     }
@@ -571,7 +555,7 @@ export function render(host, app) {
     const record = localRecord();
     const enabled = Boolean(record && record.verified && record.enabled);
     const verified = Boolean(record && record.verified);
-    const badge = enabled ? { cls: 'ok', text: 'enabled' } : verified ? { cls: 'warn', text: 'verified, not enabled' } : { cls: 'warn', text: 'not verified' };
+    const badge = enabled ? { cls: 'ok', text: 'enabled' } : verified ? { cls: 'warn', text: 'confirmed, not enabled' } : { cls: 'warn', text: 'not confirmed' };
     const values = localControlValues;
     const control = values && values.control;
     const rows = [];
@@ -628,13 +612,12 @@ export function render(host, app) {
       h(
         'div',
         { class: 'hint' },
-                  'Writes go to the dongle holding registers over the LAN, so they cost none of the token’s 48 calls a day. Nothing is written until slot 1 is verified against the portal’s own Timed Charge.'
+                  'Writes go to the dongle holding registers over the LAN, so they cost none of the token’s 48 calls a day. Nothing is written until you read the registers, check slot 1 against the portal, and confirm it here — the confirmation itself uses no API call.'
       ),
       h(
         'div',
         { class: 'widget-actions' },
         h('button', { class: 'ghost', onclick: () => readLocalControl(true) }, localControlBusy ? 'Reading…' : 'Read registers'),
-        h('button', { class: 'ghost', onclick: () => verifyLocalControl() }, 'Verify against the portal'),
         h('button', { class: 'ghost', onclick: () => confirmLocalControl() }, 'I checked it in the portal'),
         h('button', { class: enabled ? 'danger' : 'primary', onclick: () => toggleLocalControl(!enabled) }, enabled ? 'Disable local control' : 'Enable local control')
       ),

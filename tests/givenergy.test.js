@@ -587,32 +587,6 @@ function localState(record) {
   return { state, store: { get: () => state, update: (mutator) => { mutator(state); return state; } } };
 }
 
-test('local control matches the known Timed Charge before anything is written', async () => {
-  const { store } = localState();
-  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http: cloud([]), local: localWriter(KNOWN_BLOCK), store, log: () => {} });
-
-  const state = await client.localControl();
-  assert.equal(state.knownMatch, true);
-  assert.equal(state.control.chargeSlot1.start, '23:00');
-  assert.equal(state.control.chargeSlot1.end, '06:00');
-
-  const verified = await client.verifyLocalControl();
-  assert.equal(verified.record.verified, true);
-  assert.equal(verified.record.enabled, false);
-  // A cloud call was never needed for any of this.
-  assert.equal(cloud([]).calls.length, 0);
-});
-
-test('a register block that is not the known charge refuses verification', async () => {
-  const { store } = localState();
-  const shifted = Object.assign({}, KNOWN_BLOCK, {
-    chargeSlot1: { start: '23:00', end: '10:00', startRaw: 2300, endRaw: 1000 },
-  });
-  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http: cloud([]), local: localWriter(shifted), store, log: () => {} });
-  await assert.rejects(() => client.verifyLocalControl(), /Nothing will be written locally/);
-  await assert.rejects(() => client.localSaveBattery({ reserve: 10 }), /not enabled/);
-});
-
 test('local writes stay off until the account enables them', async () => {
   const { store } = localState();
   const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http: cloud([]), local: localWriter(KNOWN_BLOCK), store, log: () => {} });
@@ -744,75 +718,6 @@ test('publishing spends one account lookup and three writes', async () => {
   assert.equal(client.publishCost().calls, 3);
 });
 
-test('verification compares slot 1 with the portal, not a fixed charge', async () => {
-  const portalSlot = { start_time: '23:00', end_time: '05:50', percent_limit: 100 };
-  const http = cloud([
-    { match: '/presets/timed-charge', json: { data: { name: 'Timed Charge', value: { enabled: true, slots: [portalSlot] } } } },
-    { match: '/communication-device', json: account().devices },
-  ]);
-  const shifted = Object.assign({}, KNOWN_BLOCK, {
-    chargeSlot1: { start: '23:00', end: '05:50', startRaw: 2300, endRaw: 550 },
-  });
-  const { store } = localState();
-  const client = createGivEnergyClient({
-    secrets: secretStore('key-with-full-permissions'),
-    http,
-    local: localWriter(shifted),
-    store,
-    log: () => {},
-  });
-
-  const verified = await client.verifyLocalControl();
-  assert.equal(verified.record.verified, true);
-  assert.equal(verified.record.matchedBy, 'portal');
-  assert.deepEqual(verified.record.slot1, { start: '23:00', end: '05:50' });
-});
-
-test('a portal mismatch refuses verification even when it is no longer 06:00', async () => {
-  const portalSlot = { start_time: '23:00', end_time: '05:00', percent_limit: 100 };
-  const http = cloud([
-    { match: '/presets/timed-charge', json: { data: { name: 'Timed Charge', value: { enabled: true, slots: [portalSlot] } } } },
-    { match: '/communication-device', json: account().devices },
-  ]);
-  const shifted = Object.assign({}, KNOWN_BLOCK, {
-    chargeSlot1: { start: '23:00', end: '05:50', startRaw: 2300, endRaw: 550 },
-  });
-  const { store } = localState();
-  const client = createGivEnergyClient({
-    secrets: secretStore('key-with-full-permissions'),
-    http,
-    local: localWriter(shifted),
-    store,
-    log: () => {},
-  });
-
-  await assert.rejects(() => client.verifyLocalControl(), /the portal reads 23:00 → 05:00/);
-  await assert.rejects(() => client.localSaveBattery({ reserve: 10 }), /not enabled/);
-});
-
-test('the portal check can be done by hand, spending no call', async () => {
-  const http = cloud([]);
-  const { store } = localState();
-  const client = createGivEnergyClient({
-    secrets: secretStore('key-with-full-permissions'),
-    http,
-    local: localWriter(KNOWN_BLOCK),
-    store,
-    log: () => {},
-  });
-
-  const confirmed = await client.confirmLocalControl();
-  assert.equal(confirmed.record.verified, true);
-  assert.equal(confirmed.record.matchedBy, 'you');
-  assert.equal(http.calls.length, 0);
-
-  // Hand verification is enough to enable the local writes, still for free.
-  await client.enableLocalControl(true);
-  const result = await client.localSaveBattery({ reserve: 10, cutoff: 20 });
-  assert.equal(result.written.length, 2);
-  assert.equal(http.calls.length, 0);
-});
-
 test('a spent allowance refuses a publish before it spends a call', async () => {
   const http = cloud([
     {
@@ -861,7 +766,57 @@ test('a spent allowance refuses a publish before it spends a call', async () => 
   assert.equal(http.calls.length, before);
 });
 
-test('a spent allowance shortens the refusal and points at the hand check', async () => {
+test('the free read and your own check are the whole verification', async () => {
+  const http = cloud([]);
+  const shifted = Object.assign({}, KNOWN_BLOCK, {
+    chargeSlot1: { start: '23:00', end: '05:59', startRaw: 2300, endRaw: 559 },
+  });
+  const { store } = localState();
+  const client = createGivEnergyClient({
+    secrets: secretStore('key-with-full-permissions'),
+    http,
+    local: localWriter(shifted),
+    store,
+    log: () => {},
+  });
+
+  // Enabling before the check refuses, and spends nothing.
+  await assert.rejects(() => client.enableLocalControl(true), /Nothing is confirmed yet/);
+  assert.equal(http.calls.length, 0);
+
+  const confirmed = await client.confirmLocalControl();
+  assert.equal(confirmed.record.verified, true);
+  assert.equal(confirmed.record.matchedBy, 'you');
+  assert.deepEqual(confirmed.record.slot1, { start: '23:00', end: '05:59' });
+  assert.equal(http.calls.length, 0);
+
+  await client.enableLocalControl(true);
+  const saved = await client.localSaveCharge({ start: '23:00', end: '05:59', enabled: true, targetSoc: 100 });
+  assert.equal(saved.written, 4);
+  assert.equal(http.calls.length, 0);
+});
+
+test('a slot that does not decode refuses the hand check', async () => {
+  const http = cloud([]);
+  const broken = Object.assign({}, KNOWN_BLOCK, {
+    chargeSlot1: { start: null, end: null, startRaw: null, endRaw: null },
+  });
+  const { store } = localState();
+  const client = createGivEnergyClient({
+    secrets: secretStore('key-with-full-permissions'),
+    http,
+    local: localWriter(broken),
+    store,
+    log: () => {},
+  });
+
+  await assert.rejects(() => client.confirmLocalControl(), /did not decode to two times/);
+  await assert.rejects(() => client.enableLocalControl(true), /Nothing is confirmed yet/);
+  await assert.rejects(() => client.localSaveBattery({ reserve: 10 }), /not enabled/);
+  assert.equal(http.calls.length, 0);
+});
+
+test('a spent allowance never blocks the hand check or the LAN write', async () => {
   const http = cloud([
     {
       match: '/presets/timed-charge',
@@ -887,15 +842,12 @@ test('a spent allowance shortens the refusal and points at the hand check', asyn
     () => client.savePreset('timed-charge', { enabled: true, slots: [{ start_time: '23:00', end_time: '05:59', percent_limit: 100 }] }),
     /rate-limited this key/
   );
-  // The refusal names the reset, not the whole 429 body, and says what to do.
-  await assert.rejects(() => client.verifyLocalControl(), /the API’s allowance is spent until/);
-  await assert.rejects(() => client.verifyLocalControl(), /I checked it in the portal/);
+  const cloudCalls = http.calls.length;
 
-  // The hand check still gets the LAN writes going, with no call.
   await client.confirmLocalControl();
   await client.enableLocalControl(true);
-  const before = http.calls.length;
   const saved = await client.localSaveCharge({ start: '23:00', end: '05:59', enabled: true, targetSoc: 100 });
   assert.equal(saved.written, 4);
-  assert.equal(http.calls.length, before);
+  assert.equal(http.calls.length, cloudCalls);
+  assert.equal(client.publishCost().blocked, true);
 });

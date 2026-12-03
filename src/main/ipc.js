@@ -856,7 +856,6 @@ function createIpcLayer(container) {
   // Local control writes straight to the dongle's holding registers, so it
   // costs none of the token's 48 calls a day.
   expose('helios:givenergy:local:state', guard('app.read', async () => givenergy.localControl()));
-  expose('helios:givenergy:local:verify', guard('config.write', async () => givenergy.verifyLocalControl()));
   expose('helios:givenergy:local:confirm', guard('config.write', async () => givenergy.confirmLocalControl()));
   expose('helios:givenergy:local:enable', guard('config.write', async (payload) =>
     givenergy.enableLocalControl(Boolean(payload && payload.enabled))));
