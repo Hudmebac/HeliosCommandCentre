@@ -1026,6 +1026,66 @@ function createGivEnergyClient(options) {
       : `${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} at ${time}`;
   }
 
+  /* ---------------------------------------------------------- tariff cost
+     A tariff is two rates, and the cheap-window share is the one the person
+     entered: this app does not fetch half-hourly history, so it never
+     guesses how much import fell inside the cheap window. */
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  function dateOf(raw) {
+    const text = String(raw || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
+    const at = new Date(`${text}T00:00:00Z`);
+    return Number.isFinite(at.getTime()) ? at : null;
+  }
+
+  /** The cost of a period from the usage and a two-rate tariff. */
+  async function tariffCost(values) {
+    const input = values && typeof values === 'object' ? values : {};
+    const money = (value, label) =>
+      value === undefined || value === null || value === '' ? 0 : requireRange(value, 0, 1000, label);
+    const kwh = (value, label) =>
+      value === undefined || value === null || value === '' ? 0 : requireRange(value, 0, 1000000, label);
+    const standing = money(input.standingPencePerDay, 'Standing charge (p/day)');
+    const standard = money(input.standardPencePerKwh, 'Standard rate (p/kWh)');
+    const cheap = money(input.cheapPencePerKwh, 'Cheap rate (p/kWh)');
+    const exportRate = money(input.exportPencePerKwh, 'Export rate (p/kWh)');
+    const imported = kwh(input.importKwh, 'Grid import for the period (kWh)');
+    const cheapKwh = kwh(input.cheapKwh, 'Cheap-window import (kWh)');
+    const exported = kwh(input.exportKwh, 'Grid export for the period (kWh)');
+    if (cheapKwh > imported) {
+      throw new Error(
+        `The cheap-window import (${cheapKwh} kWh) is more than the whole import (${imported} kWh).`
+      );
+    }
+    const from = dateOf(input.from);
+    const to = dateOf(input.to);
+    if (!from || !to) throw new Error('The period needs a from and a to date, as YYYY-MM-DD.');
+    if (to < from) throw new Error('The period ends before it starts.');
+    const days = Math.round((to - from) / DAY_MS) + 1;
+    const standardKwh = imported - cheapKwh;
+    const importPence = cheapKwh * cheap + standardKwh * standard;
+    const exportPence = exported * exportRate;
+    const standingPence = days * standing;
+    const totalPence = importPence + standingPence - exportPence;
+    const round = (value) => Math.round(value * 100) / 100;
+    return {
+      ok: true,
+      days,
+      importedKwh: round(imported),
+      cheapKwh: round(cheapKwh),
+      standardKwh: round(standardKwh),
+      exportedKwh: round(exported),
+      importPence: round(importPence),
+      exportPence: round(exportPence),
+      standingPence: round(standingPence),
+      totalPence: round(totalPence),
+      totalPounds: round(totalPence / 100),
+      effectivePencePerKwh:
+        imported > 0 ? round((importPence + standingPence) / imported) : 0,
+    };
+  }
+
   async function read() {
     const fetchedAt = new Date().toISOString();
 
@@ -1262,6 +1322,7 @@ function createGivEnergyClient(options) {
     localSaveBattery,
     publishSettings,
     publishCost,
+    tariffCost,
   };
 }
 

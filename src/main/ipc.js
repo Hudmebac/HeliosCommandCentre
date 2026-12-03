@@ -364,6 +364,7 @@ function createIpcLayer(container) {
       if (typeof payload.givenergyLocalHost === 'string') {
         state.ui.givenergyLocalHost = payload.givenergyLocalHost.trim().slice(0, 120);
       }
+      if (schema.isPlainObject(payload.givenergyTariff)) state.ui.givenergyTariff = payload.givenergyTariff;
     }, 'ui-update').state.ui;
   }));
 
@@ -867,6 +868,9 @@ function createIpcLayer(container) {
   expose('helios:givenergy:publish', guard('config.write', async (payload) =>
     givenergy.publishSettings(payload && payload.values)));
   expose('helios:givenergy:publish:cost', guard('app.read', async () => givenergy.publishCost()));
+  // A tariff is arithmetic on the numbers entered: no request, no token.
+  expose('helios:givenergy:tariff', guard('app.read', async (payload) =>
+    givenergy.tariffCost(payload && payload.values)));
 
   expose('helios:rea:status', guard('app.read', async () => rea.status()));
 

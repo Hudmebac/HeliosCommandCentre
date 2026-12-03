@@ -142,6 +142,7 @@ export const api = {
     localSaveBattery: (values) => call(bridge.givenergy.localSaveBattery(values)),
     publishSettings: (values) => call(bridge.givenergy.publishSettings(values)),
     publishCost: () => call(bridge.givenergy.publishCost()),
+    tariff: (values) => call(bridge.givenergy.tariff(values)),
   },
   recovery: {
     list: () => call(bridge.recovery.list()),

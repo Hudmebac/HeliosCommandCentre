@@ -55,6 +55,23 @@ export function render(host, app) {
   let localControlError = '';
   let localChargeDraft = { start: '', end: '', enabled: false, targetSoc: '' };
   let publishInfo = null;
+  const TARIFF_DEFAULTS = {
+    standingPencePerDay: '',
+    standardPencePerKwh: '',
+    cheapPencePerKwh: '',
+    exportPencePerKwh: '',
+    cheapStart: '23:00',
+    cheapEnd: '06:00',
+    importKwh: '',
+    cheapKwh: '',
+    exportKwh: '',
+    from: '',
+    to: '',
+  };
+  let tariff = Object.assign({}, TARIFF_DEFAULTS, (App.state.ui && App.state.ui.givenergyTariff) || {});
+  let tariffResult = null;
+  let evPowerDraft = '';
+  let evSessionDraft = '';
   let localBatteryDraft = { reserve: '', cutoff: '' };
   let disposed = false;
   let opened = false;
@@ -632,6 +649,148 @@ export function render(host, app) {
     );
   }
 
+  function useTodayReadings() {
+    const today = (latest && latest.today) || {};
+    const day = new Date().toISOString().slice(0, 10);
+    if (today.gridImport !== undefined && today.gridImport !== null) tariff.importKwh = String(today.gridImport);
+    if (today.gridExport !== undefined && today.gridExport !== null) tariff.exportKwh = String(today.gridExport);
+    tariff.from = day;
+    tariff.to = day;
+    draw();
+  }
+
+  async function calculateTariff() {
+    try {
+      tariffResult = await api.givenergy.tariff(tariff);
+      toast(`Cost for ${tariffResult.days} day${tariffResult.days === 1 ? '' : 's'}: £${tariffResult.totalPounds.toFixed(2)}`, 'ok');
+    } catch (error) {
+      tariffResult = null;
+      toast(error.message, 'error');
+    } finally {
+      if (!disposed) draw();
+    }
+  }
+
+  async function saveTariff() {
+    try {
+      const ui = await api.ui.update({ givenergyTariff: tariff });
+      App.state.ui = ui;
+      toast('Tariff saved', 'ok');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  /** Cost for a period from the usage entered: arithmetic only, so this
+      panel never sends a request and never spends a call. */
+  function tariffPanel() {
+    const today = (latest && latest.today) || {};
+    const row = (label, value) =>
+      h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, value));
+    const input = (key, label, attrs) =>
+      h(
+        'label',
+        { class: 'field', style: { display: 'grid', gap: '4px', minWidth: '0' } },
+        h('span', null, label),
+        h(
+          'input',
+          Object.assign(
+            {
+              value: tariff[key] === undefined || tariff[key] === null ? '' : String(tariff[key]),
+              onchange: (event) => {
+                tariff[key] = event.target.value;
+              },
+              style: { width: '100%', minWidth: '0' },
+            },
+            attrs || {}
+          )
+        )
+      );
+    const grid = (columns, ...fields) =>
+      h(
+        'div',
+        {
+          class: 'widget-actions',
+          style: {
+            display: 'grid',
+            'grid-template-columns': `repeat(${columns}, minmax(0, 1fr))`,
+            gap: '10px',
+            'align-items': 'end',
+          },
+        },
+        ...fields
+      );
+    const result = tariffResult;
+    const todayKnown = today.gridImport !== undefined || today.gridExport !== undefined;
+    return h(
+      'section',
+      { class: 'panel' },
+      h(
+        'div',
+        { class: 'panel-head' },
+        h('h2', null, 'Tariff and cost'),
+        h('span', { class: 'badge ok' }, 'no requests')
+      ),
+      h(
+        'div',
+        { class: 'panel-body stack' },
+        h(
+          'div',
+          { class: 'hint' },
+          'Cost for the period you choose, from the usage you enter. The cheap-window share is the number you enter: this app does not fetch half-hourly history, so it will not guess how much import fell inside the cheap window.'
+        ),
+        grid(
+          4,
+          input('standingPencePerDay', 'Standing charge p/day', { type: 'number', min: 0, step: 0.01 }),
+          input('standardPencePerKwh', 'Standard p/kWh', { type: 'number', min: 0, step: 0.01 }),
+          input('cheapPencePerKwh', 'Cheap p/kWh', { type: 'number', min: 0, step: 0.01 }),
+          input('exportPencePerKwh', 'Export p/kWh', { type: 'number', min: 0, step: 0.01 })
+        ),
+        grid(
+          4,
+          input('cheapStart', 'Cheap window from', { type: 'time' }),
+          input('cheapEnd', 'Cheap window to', { type: 'time' }),
+          input('from', 'Period from', { type: 'date' }),
+          input('to', 'Period to', { type: 'date' })
+        ),
+        grid(
+          3,
+          input('importKwh', 'Grid import kWh', { type: 'number', min: 0, step: 0.01 }),
+          input('cheapKwh', 'of which cheap kWh', { type: 'number', min: 0, step: 0.01 }),
+          input('exportKwh', 'Grid export kWh', { type: 'number', min: 0, step: 0.01 })
+        ),
+        h(
+          'div',
+          { class: 'widget-actions' },
+          h(
+            'button',
+            { class: 'ghost', onclick: () => useTodayReadings() },
+            `Use today’s readings${todayKnown ? ` (${today.gridImport || 0} in, ${today.gridExport || 0} out kWh)` : ''}`
+          ),
+          h('button', { class: 'primary', onclick: () => calculateTariff() }, 'Calculate cost'),
+          h('button', { class: 'ghost', onclick: () => saveTariff() }, 'Save tariff')
+        ),
+        result
+          ? h(
+              'div',
+              { class: 'stack' },
+              row('Period', `${result.days} day${result.days === 1 ? '' : 's'}`),
+              row(
+                'Import',
+                `${result.importedKwh} kWh — ${result.cheapKwh} cheap at ${tariff.cheapPencePerKwh || 0}p, ${result.standardKwh} standard at ${tariff.standardPencePerKwh || 0}p`
+              ),
+              row('Export', `${result.exportedKwh} kWh at ${tariff.exportPencePerKwh || 0}p`),
+              row('Import cost', `£${(result.importPence / 100).toFixed(2)}`),
+              row('Export credit', `−£${(result.exportPence / 100).toFixed(2)}`),
+              row('Standing charge', `£${(result.standingPence / 100).toFixed(2)}`),
+              row('Total', `£${result.totalPounds.toFixed(2)}`),
+              row('Effective rate', `${result.effectivePencePerKwh}p/kWh imported`)
+            )
+          : h('div', { class: 'hint' }, 'Enter the tariff and the period, then Calculate cost.')
+      )
+    );
+  }
+
   function drawLocalPanel() {
     const host = (App.state.ui && App.state.ui.givenergyLocalHost) || '';
     const usingLocal = Boolean(latest && latest.ok && latest.source === 'local modbus');
@@ -1116,26 +1275,118 @@ export function render(host, app) {
     ]);
   }
 
-  function evSection() {
-    const openPortal = () => {
-      const button = document.querySelector('[data-nav="givportal"]');
-      if (button) button.click();
-    };
-    return h(
-      'section',
-      { class: 'stack', style: { 'border-top': '1px solid rgba(148,163,184,0.18)', 'padding-top': '12px' } },
-      h('h3', null, 'EV charger'),
-      h(
-        'div',
-        { class: 'hint' },
-        'The charger has no local register block in this app, so it stays on the GivEnergy portal, which uses no API token. Open the GivEnergy portal panel and use the charger there.'
-      ),
-      h(
-        'div',
-        { class: 'widget-actions' },
-        h('button', { class: 'primary', onclick: openPortal }, 'Open GivEnergy portal')
-      )
+  async function evRun(command, data, label) {
+    const confirmed = await confirmDialog(
+      `${label}? This goes through api.givenergy.cloud and spends the token’s calls; the GivEnergy portal panel changes the same charger with no token limit.`
     );
+    if (!confirmed) return;
+    try {
+      const result = await api.givenergy.evCommand(command, data);
+      toast(result.message || `${label} accepted`, 'ok');
+      await loadSection('ev');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  /** The charger has no local register block, so this is the cloud path;
+      the GivEnergy portal panel works on the same charger without a token. */
+  function evSection() {
+    return sectionShell('EV charger', 'ev', 'Load the charger', 5, (loaded) => {
+      const ev = (loaded && loaded.ev) || {};
+      const line = (label, value, extra) =>
+        h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, value), extra || null);
+      const rows = [];
+      rows.push(line('Status', ev.status || ev.error || '?'));
+      if (ev.uuid) {
+        rows.push(line('Charger', ev.uuid));
+        if (ev.powerLimit) {
+          rows.push(
+            line(
+              'Charge power limit',
+              `${ev.powerLimit.value === null ? '?' : ev.powerLimit.value} ${ev.powerLimit.unit || 'A'} (${ev.powerLimit.min === null ? '?' : ev.powerLimit.min}–${ev.powerLimit.max === null ? '?' : ev.powerLimit.max})`
+            )
+          );
+        }
+        if (ev.sessionLimit) {
+          rows.push(
+            line(
+              'Session energy limit',
+              `${ev.sessionLimit.value === null ? '?' : ev.sessionLimit.value} ${ev.sessionLimit.unit || 'kWh'} (${ev.sessionLimit.min === null ? '?' : ev.sessionLimit.min}–${ev.sessionLimit.max === null ? '?' : ev.sessionLimit.max})`
+            )
+          );
+        }
+        if (ev.plugAndGo !== null && ev.plugAndGo !== undefined) {
+          rows.push(line('Plug and go', ev.plugAndGo ? 'on' : 'off'));
+        }
+      }
+      const openPortal = () => {
+        const button = document.querySelector('[data-nav="givportal"]');
+        if (button) button.click();
+      };
+      const actions = ev.uuid
+        ? [
+            h(
+              'div',
+              { class: 'widget-actions' },
+              h('button', { class: 'primary', onclick: () => evRun('start-charge', {}, 'Start charging') }, 'Start charging'),
+              h('button', { class: 'ghost', onclick: () => evRun('stop-charge', {}, 'Stop charging') }, 'Stop charging'),
+              h(
+                'button',
+                { class: 'ghost', onclick: () => evRun('set-plug-and-go', { enabled: ev.plugAndGo !== true }, ev.plugAndGo ? 'Turn plug and go off' : 'Turn plug and go on') },
+                ev.plugAndGo ? 'Plug and go off' : 'Plug and go on'
+              )
+            ),
+            h(
+              'div',
+              { class: 'widget-actions' },
+              h('span', { class: 'hint' }, 'Power limit (A)'),
+              h('input', {
+                type: 'number',
+                min: 6,
+                max: 32,
+                step: 1,
+                value: evPowerDraft,
+                style: { width: '84px' },
+                onchange: (event) => { evPowerDraft = event.target.value; },
+              }),
+              h(
+                'button',
+                { class: 'ghost', onclick: () => evRun('adjust-charge-power-limit', { limit: evPowerDraft }, `Set the charge power limit to ${evPowerDraft || '?'} A`) },
+                'Set power limit'
+              ),
+              h('span', { class: 'hint' }, 'Session limit (kWh)'),
+              h('input', {
+                type: 'number',
+                min: 0.1,
+                max: 250,
+                step: 0.1,
+                value: evSessionDraft,
+                style: { width: '92px' },
+                onchange: (event) => { evSessionDraft = event.target.value; },
+              }),
+              h(
+                'button',
+                { class: 'ghost', onclick: () => evRun('set-session-energy-limit', { limit: evSessionDraft }, `Set the session energy limit to ${evSessionDraft || '?'} kWh`) },
+                'Set session limit'
+              )
+            ),
+            h(
+              'div',
+              { class: 'hint' },
+              'Every command here goes through api.givenergy.cloud and spends the token’s calls. The GivEnergy portal panel changes the same charger with no token limit.'
+            ),
+            h('div', { class: 'widget-actions' }, h('button', { class: 'ghost', onclick: openPortal }, 'Open the GivEnergy portal panel'))
+          ]
+        : [
+            h(
+              'div',
+              { class: 'hint' },
+              'Load the charger to see its status and commands; the GivEnergy portal panel works on the same charger without a token.'
+            ),
+          ];
+      return [...rows, ...actions];
+    });
   }
 
   function drawControlPanel(message) {
@@ -1206,6 +1457,7 @@ export function render(host, app) {
       h('div', { class: 'widget-actions' }, statusHint, refreshButton)
     ),
     localPanel,
+    tariffPanel(),
     dataPanel,
     h(
       'div',

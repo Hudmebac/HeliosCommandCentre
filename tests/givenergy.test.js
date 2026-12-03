@@ -851,3 +851,58 @@ test('a spent allowance never blocks the hand check or the LAN write', async () 
   assert.equal(http.calls.length, cloudCalls);
   assert.equal(client.publishCost().blocked, true);
 });
+
+test('tariff cost: a period costs the usage at both rates plus the standing charge', async () => {
+  const http = cloud([]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http });
+  const cost = await client.tariffCost({
+    standingPencePerDay: 48.5,
+    standardPencePerKwh: 25.5,
+    cheapPencePerKwh: 9,
+    exportPencePerKwh: 15,
+    importKwh: 28,
+    cheapKwh: 10,
+    exportKwh: 4,
+    from: '2026-12-01',
+    to: '2026-12-02',
+  });
+
+  assert.equal(cost.days, 2);
+  assert.equal(cost.standardKwh, 18);
+  assert.equal(cost.importPence, 549);
+  assert.equal(cost.standingPence, 97);
+  assert.equal(cost.exportPence, 60);
+  assert.equal(cost.totalPence, 586);
+  assert.equal(cost.totalPounds, 5.86);
+  assert.equal(cost.effectivePencePerKwh, 23.07);
+  assert.equal(http.calls.length, 0);
+});
+
+test('tariff cost: a period with no usage is just its standing charge', async () => {
+  const client = createGivEnergyClient({ secrets: secretStore('key'), http: cloud([]) });
+  const cost = await client.tariffCost({ standingPencePerDay: 50, from: '2026-12-03', to: '2026-12-03' });
+  assert.equal(cost.days, 1);
+  assert.equal(cost.importedKwh, 0);
+  assert.equal(cost.totalPence, 50);
+  assert.equal(cost.effectivePencePerKwh, 0);
+});
+
+test('tariff cost: the cheap share cannot exceed the whole import, and dates are required', async () => {
+  const client = createGivEnergyClient({ secrets: secretStore('key'), http: cloud([]) });
+  await assert.rejects(
+    () =>
+      client.tariffCost({
+        importKwh: 5,
+        cheapKwh: 9,
+        from: '2026-12-01',
+        to: '2026-12-02',
+      }),
+    /is more than the whole import/
+  );
+  await assert.rejects(
+    () => client.tariffCost({ importKwh: 5, from: '2026-12-02', to: '2026-12-01' }),
+    /ends before it starts/
+  );
+  await assert.rejects(() => client.tariffCost({ importKwh: 5 }), /from and a to date/);
+  await assert.rejects(() => client.tariffCost({ cheapPencePerKwh: -1 }), /Cheap rate/);
+});

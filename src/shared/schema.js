@@ -816,7 +816,7 @@ function defaultState() {
     devices: [],
     widgetTemplates: [],
     plugins: { disabled: [], userPluginHashes: {} },
-    ui: { activeDashboardId: dashboards[0].id, sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null },
+    ui: { activeDashboardId: dashboards[0].id, sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null, givenergyTariff: null },
   };
 }
 
@@ -917,7 +917,7 @@ function migrateState(raw) {
     }
     state.settings.themePresetVersion = THEME_PRESET_VERSION;
   }
-  state.ui = Object.assign({ activeDashboardId: '', sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null }, isPlainObject(raw.ui) ? raw.ui : {});
+  state.ui = Object.assign({ activeDashboardId: '', sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null, givenergyTariff: null }, isPlainObject(raw.ui) ? raw.ui : {});
   state.plugins = Object.assign({ disabled: [], userPluginHashes: {} }, isPlainObject(raw.plugins) ? raw.plugins : {});
   state.dashboards = (Array.isArray(raw.dashboards) ? raw.dashboards : []).map(sanitiseDashboard);
   state.devices = (Array.isArray(raw.devices) ? raw.devices : []).map(sanitiseDevice);
