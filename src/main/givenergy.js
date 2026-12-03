@@ -1026,11 +1026,13 @@ function createGivEnergyClient(options) {
       : `${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} at ${time}`;
   }
 
-  /* ---------------------------------------------------------- tariff cost
-     A tariff is two rates, and the cheap-window share is the one the person
-     entered: this app does not fetch half-hourly history, so it never
-     guesses how much import fell inside the cheap window. */
+  /* -------------------------------------------------------- tariffs and cost
+     A tariff is a list of slots per direction: each slot has a time window, a
+     rate and the usage in it, entered or read from the half-hourly flows.
+     Nothing here fetches unless flowUsage runs, and a typo is refused before
+     any request. */
   const DAY_MS = 24 * 60 * 60 * 1000;
+  const MAX_TARIFF_SLOTS = 8;
 
   function dateOf(raw) {
     const text = String(raw || '').trim();
@@ -1048,88 +1050,129 @@ function createGivEnergyClient(options) {
     return hours * 60 + minutes;
   }
 
-  /** The cheap window as minutes past midnight, or null when it is not a
-      pair of different times. An overnight window crosses midnight. */
-  function cheapWindow(start, end) {
-    const from = clockMinutes(start);
-    const to = clockMinutes(end);
-    if (from === null || to === null || from === to) return null;
-    return {
-      from,
-      to,
-      minutes: (to - from + 24 * 60) % (24 * 60),
-      overnight: from > to,
-    };
+  function formatClock(minutes) {
+    const hours = Math.floor(minutes / 60) % 24;
+    const mins = minutes % 60;
+    return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
   }
 
-  function inWindow(minutes, window) {
-    if (window.overnight) return minutes >= window.from || minutes < window.to;
-    return minutes >= window.from && minutes < window.to;
+  /** A slot's window: no times, or a time equal to itself, is all day. */
+  function slotWindow(slot) {
+    const from = slot && slot.from ? clockMinutes(slot.from) : 0;
+    const to = slot && slot.to ? clockMinutes(slot.to) : 0;
+    if (from === null || to === null) return null;
+    if (from === to) return { all: true, from: 0, to: 0 };
+    return { all: false, from, to, minutes: (to - from + 1440) % 1440, overnight: from > to };
   }
 
-  /** The cost of a period from the usage and a two-rate tariff. */
+  function windowLabel(window) {
+    return window.all ? 'all day' : `${formatClock(window.from)} → ${formatClock(window.to)}`;
+  }
+
+  function inSlot(minutes, window) {
+    if (window.all) return true;
+    return window.overnight
+      ? minutes >= window.from || minutes < window.to
+      : minutes >= window.from && minutes < window.to;
+  }
+
+  function intervalsOf(window) {
+    if (window.all) return [[0, 24 * 60]];
+    return window.overnight ? [[window.from, 24 * 60], [0, window.to]] : [[window.from, window.to]];
+  }
+
+  function windowsOverlap(one, two) {
+    return intervalsOf(one).some(([aStart, aEnd]) =>
+      intervalsOf(two).some(([bStart, bEnd]) => aStart < bEnd && bStart < aEnd)
+    );
+  }
+
+  /** One direction's slots, checked here so a typo cannot price a period. */
+  function tariffSlots(list, label) {
+    if (list === undefined || list === null) return [];
+    if (!Array.isArray(list)) throw new Error(`${label} tariffs take a list of slots.`);
+    if (list.length > MAX_TARIFF_SLOTS) {
+      throw new Error(`${label} tariffs take at most ${MAX_TARIFF_SLOTS} slots.`);
+    }
+    let allDay = 0;
+    const slots = list.map((raw, index) => {
+      const slot = raw && typeof raw === 'object' ? raw : {};
+      const window = slotWindow(slot);
+      if (!window) {
+        throw new Error(`${label} slot ${index + 1} needs both times as HH:MM, or no times for all day.`);
+      }
+      if (window.all) allDay += 1;
+      const blank = slot.kwh === undefined || slot.kwh === null || String(slot.kwh).trim() === '';
+      return {
+        window,
+        rate: requireRange(slot.pencePerKwh, 0, 1000, `${label} slot ${index + 1} rate (p/kWh)`),
+        kwh: blank ? 0 : requireRange(slot.kwh, 0, 1000000, `${label} slot ${index + 1} usage (kWh)`),
+      };
+    });
+    if (allDay > 1) throw new Error(`${label} tariffs can have only one all-day slot.`);
+    if (allDay === 1 && slots.length > 1) {
+      throw new Error(`${label} slots cannot mix an all-day slot with other slots.`);
+    }
+    for (let a = 0; a < slots.length; a += 1) {
+      for (let b = a + 1; b < slots.length; b += 1) {
+        if (windowsOverlap(slots[a].window, slots[b].window)) {
+          throw new Error(`${label} slots ${a + 1} and ${b + 1} overlap; give each time to one slot.`);
+        }
+      }
+    }
+    return slots;
+  }
+
+  /** The cost of a period from the usage entered and the import and export
+      tariffs; no request is made. */
   async function tariffCost(values) {
     const input = values && typeof values === 'object' ? values : {};
-    const money = (value, label) =>
-      value === undefined || value === null || value === '' ? 0 : requireRange(value, 0, 1000, label);
-    const kwh = (value, label) =>
-      value === undefined || value === null || value === '' ? 0 : requireRange(value, 0, 1000000, label);
-    const standing = money(input.standingPencePerDay, 'Standing charge (p/day)');
-    const standard = money(input.standardPencePerKwh, 'Standard rate (p/kWh)');
-    const cheap = money(input.cheapPencePerKwh, 'Cheap rate (p/kWh)');
-    const exportRate = money(input.exportPencePerKwh, 'Export rate (p/kWh)');
-    const imported = kwh(input.importKwh, 'Grid import for the period (kWh)');
-    const exported = kwh(input.exportKwh, 'Grid export for the period (kWh)');
-    const window = cheapWindow(input.cheapStart, input.cheapEnd);
-    const given =
-      !(input.cheapKwh === undefined || input.cheapKwh === null) && String(input.cheapKwh).trim() !== '';
-    /* A blank share is spread evenly over the window and labelled as such;
-       an entered share is the person's own number. */
-    const estimated = !given && Boolean(window) && imported > 0;
-    const round2 = (value) => Math.round(value * 100) / 100;
-    const cheapKwh = estimated
-      ? round2((imported * window.minutes) / (24 * 60))
-      : kwh(input.cheapKwh, 'Cheap-window import (kWh)');
-    if (cheapKwh > imported) {
-      throw new Error(
-        `The cheap-window import (${cheapKwh} kWh) is more than the whole import (${imported} kWh).`
-      );
-    }
+    const blank = (value) => value === undefined || value === null || String(value).trim() === '';
+    const standing = blank(input.standingPencePerDay)
+      ? 0
+      : requireRange(input.standingPencePerDay, 0, 1000, 'Standing charge (p/day)');
+    const imports = tariffSlots(input.import, 'Import');
+    const exports = tariffSlots(input.export, 'Export');
+    if (!imports.length) throw new Error('Give the import tariff at least one slot.');
     const from = dateOf(input.from);
     const to = dateOf(input.to);
     if (!from || !to) throw new Error('The period needs a from and a to date, as YYYY-MM-DD.');
     if (to < from) throw new Error('The period ends before it starts.');
     const days = Math.round((to - from) / DAY_MS) + 1;
-    const standardKwh = imported - cheapKwh;
-    const importPence = cheapKwh * cheap + standardKwh * standard;
-    const exportPence = exported * exportRate;
-    const standingPence = days * standing;
-    const totalPence = importPence + standingPence - exportPence;
     const round = (value) => Math.round(value * 100) / 100;
+    const lines = (slots) =>
+      slots.map((slot) => ({
+        label: windowLabel(slot.window),
+        rate: slot.rate,
+        kwh: round(slot.kwh),
+        pence: round(slot.kwh * slot.rate),
+      }));
+    const importedKwh = round(imports.reduce((total, slot) => total + slot.kwh, 0));
+    const exportedKwh = round(exports.reduce((total, slot) => total + slot.kwh, 0));
+    const importPence = round(imports.reduce((total, slot) => total + slot.kwh * slot.rate, 0));
+    const exportPence = round(exports.reduce((total, slot) => total + slot.kwh * slot.rate, 0));
+    const standingPence = round(days * standing);
+    const totalPence = round(importPence + standingPence - exportPence);
     return {
       ok: true,
       days,
-      importedKwh: round(imported),
-      cheapKwh: round(cheapKwh),
-      standardKwh: round(standardKwh),
-      exportedKwh: round(exported),
-      importPence: round(importPence),
-      exportPence: round(exportPence),
-      standingPence: round(standingPence),
-      totalPence: round(totalPence),
+      importedKwh,
+      exportedKwh,
+      importPence,
+      exportPence,
+      standingPence,
+      totalPence,
       totalPounds: round(totalPence / 100),
-      effectivePencePerKwh:
-        imported > 0 ? round((importPence + standingPence) / imported) : 0,
-      estimatedCheap: estimated,
-      windowHours: window ? round(window.minutes / 60) : null,
+      effectivePencePerKwh: importedKwh > 0 ? round((importPence + standingPence) / importedKwh) : 0,
+      importLines: lines(imports),
+      exportLines: lines(exports),
     };
   }
 
   /* ------------------------------------------------------ half-hourly flows
-     The inverter's own energy flows carry the import in each half hour, so
-     the cheap share is real instead of entered. One request covers the whole
-     period: the allowance pays a single call, and any failure leaves the
-     entered share untouched. */
+     Read the inverter's own energy flows for the period in one request: each
+     half hour is priced by the slot that covers it, so the usage in every
+     slot is real instead of entered. Any failure leaves the entered usage. */
 
   async function flowUsage(values) {
     requireAllowance('the half-hourly read');
@@ -1142,12 +1185,13 @@ function createGivEnergyClient(options) {
     const days = Math.round((to - from) / DAY_MS) + 1;
     if (days > 31) {
       throw new Error(
-        `The half-hourly split covers at most 31 days per read (${days} asked); enter the share by hand for a longer period.`
+        `The half-hourly split covers at most 31 days per read (${days} asked); enter the usage by hand for a longer period.`
       );
     }
-    const window = cheapWindow(input.cheapStart, input.cheapEnd);
-    if (!window) {
-      throw new Error('The cheap window needs two different HH:MM times, e.g. 23:00 and 06:00.');
+    const imports = tariffSlots(input.import, 'Import');
+    const exports = tariffSlots(input.export, 'Export');
+    if (!imports.length) {
+      throw new Error('Give the import tariff a slot, so the flows have somewhere to land.');
     }
     const account = await resolveAccount(key);
     if (!account.ok) throw new Error(account.error);
@@ -1162,11 +1206,13 @@ function createGivEnergyClient(options) {
     if (refused) throw new Error(refused);
     const rows = reply.json && Array.isArray(reply.json.data) ? reply.json.data : [];
     if (!rows.length) {
-      throw new Error('The inverter returned no half-hourly flows for that period; enter the share by hand.');
+      throw new Error('The inverter returned no half-hourly flows for that period; enter the usage by hand.');
     }
+    const importKwh = imports.map(() => 0);
+    const exportKwh = exports.map(() => 0);
     let importedKwh = 0;
-    let cheapKwh = 0;
     let exportedKwh = 0;
+    let uncoveredKwh = 0;
     for (const row of rows) {
       const stamp = String((row && row.start_time) || '');
       const minutes = clockMinutes(stamp.slice(11, 16));
@@ -1174,26 +1220,32 @@ function createGivEnergyClient(options) {
       const flows = row && row.data && typeof row.data === 'object' ? row.data : {};
       const amount = (type) => (Number.isFinite(Number(flows[type])) ? Number(flows[type]) : 0);
       const imported = amount(3) + amount(4);
-      importedKwh += imported;
-      exportedKwh += amount(2) + amount(6);
-      if (inWindow(minutes, window)) cheapKwh += imported;
+      if (imported > 0) {
+        importedKwh += imported;
+        const index = imports.findIndex((slot) => inSlot(minutes, slot.window));
+        if (index === -1) uncoveredKwh += imported;
+        else importKwh[index] += imported;
+      }
+      const exported = amount(2) + amount(6);
+      if (exported > 0) {
+        exportedKwh += exported;
+        const index = exports.findIndex((slot) => inSlot(minutes, slot.window));
+        if (index !== -1) exportKwh[index] += exported;
+      }
     }
     if (importedKwh <= 0 && exportedKwh <= 0) {
-      throw new Error('The half-hourly flows came back empty for that period; enter the share by hand.');
+      throw new Error('The half-hourly flows came back empty for that period; enter the usage by hand.');
     }
-    if (importedKwh > 0 && cheapKwh <= 0) {
-      throw new Error(
-        'No import fell inside the cheap window in those flows; check the window, or enter the share by hand.'
-      );
-    }
-    const round2 = (value) => Math.round(value * 100) / 100;
+    const round = (value) => Math.round(value * 100) / 100;
     return {
       ok: true,
       days,
       points: rows.length,
-      importedKwh: round2(importedKwh),
-      cheapKwh: round2(cheapKwh),
-      exportedKwh: round2(exportedKwh),
+      importKwh: importKwh.map(round),
+      exportKwh: exportKwh.map(round),
+      importedKwh: round(importedKwh),
+      exportedKwh: round(exportedKwh),
+      uncoveredKwh: round(uncoveredKwh),
     };
   }
 

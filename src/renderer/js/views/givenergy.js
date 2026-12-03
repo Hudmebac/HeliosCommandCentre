@@ -55,614 +55,106 @@ export function render(host, app) {
   let localControlError = '';
   let localChargeDraft = { start: '', end: '', enabled: false, targetSoc: '' };
   let publishInfo = null;
-  const TARIFF_DEFAULTS = {
+  const blankSlot = () => ({ from: '', to: '', pencePerKwh: '', kwh: '' });
+  const tariffDefaults = () => ({
     standingPencePerDay: '',
-    standardPencePerKwh: '',
-    cheapPencePerKwh: '',
-    exportPencePerKwh: '',
-    cheapStart: '23:00',
-    cheapEnd: '06:00',
-    importKwh: '',
-    cheapKwh: '',
-    exportKwh: '',
     from: '',
     to: '',
-  };
-  let tariff = Object.assign({}, TARIFF_DEFAULTS, (App.state.ui && App.state.ui.givenergyTariff) || {});
+    import: [blankSlot()],
+    export: [blankSlot()],
+  });
+
+  /** The saved tariff, with the older single-rate shape turned into slots. */
+  function savedTariff(raw) {
+    const saved = raw && typeof raw === 'object' ? raw : {};
+    const fallback = tariffDefaults();
+    const slots = (list) =>
+      Array.isArray(list) && list.length ? list.map((slot) => Object.assign(blankSlot(), slot)) : null;
+    if (Array.isArray(saved.import) || Array.isArray(saved.export)) {
+      return {
+        standingPencePerDay: saved.standingPencePerDay === undefined ? '' : saved.standingPencePerDay,
+        from: saved.from || '',
+        to: saved.to || '',
+        import: slots(saved.import) || fallback.import,
+        export: slots(saved.export) || fallback.export,
+      };
+    }
+    const cheap = saved.cheapPencePerKwh === undefined ? '' : saved.cheapPencePerKwh;
+    const standard = saved.standardPencePerKwh === undefined ? '' : saved.standardPencePerKwh;
+    const start = saved.cheapStart || '';
+    const end = saved.cheapEnd || '';
+    const imports = [];
+    if (cheap !== '' && start && end && start !== end) {
+      imports.push({ from: start, to: end, pencePerKwh: cheap, kwh: saved.cheapKwh || '' });
+      imports.push({ from: end, to: start, pencePerKwh: standard, kwh: '' });
+    } else {
+      imports.push({ from: '', to: '', pencePerKwh: standard, kwh: saved.importKwh || '' });
+    }
+    return {
+      standingPencePerDay: saved.standingPencePerDay === undefined ? '' : saved.standingPencePerDay,
+      from: saved.from || '',
+      to: saved.to || '',
+      import: imports,
+      export: [
+        {
+          from: '',
+          to: '',
+          pencePerKwh: saved.exportPencePerKwh === undefined ? '' : saved.exportPencePerKwh,
+          kwh: saved.exportKwh || '',
+        },
+      ],
+    };
+  }
+
+  let tariff = savedTariff(App.state.ui && App.state.ui.givenergyTariff);
   let tariffResult = null;
   let evPowerDraft = '';
   let evSessionDraft = '';
-  let localBatteryDraft = { reserve: '', cutoff: '' };
-  let disposed = false;
-  let opened = false;
 
-  const statusHint = h('span', { class: 'hint' }, '');
-  const keyPanel = h('div', { class: 'panel' });
-  const localPanel = h('div', { class: 'panel' });
-  const dataPanel = h('div', { class: 'panel' });
-  const controlPanel = h('div', { class: 'panel' });
-  const SCHEDULES = [
-    { id: 'timed-charge', label: 'Timed charge' },
-    { id: 'timed-discharge', label: 'Timed discharge' },
-    { id: 'timed-export', label: 'Timed export' },
-  ];
-  const scheduleDrafts = {};
-  const batteryDrafts = {};
-  /* Each control section loads on demand: all three at once costs eleven
-     cloud requests against the same rate limit. */
-  const controlSections = { schedules: null, battery: null, ev: null };
-  const controlErrors = { schedules: '', battery: '', ev: '' };
-  const controlBusy = { schedules: false, battery: false, ev: false };
-  let draftSolar = null;
-  let draftEv = { plugAndGo: null, powerLimit: '', sessionLimit: '' };
-  const refreshButton = h('button', { class: 'primary', onclick: () => refresh(true) }, 'Refresh now');
-  const keyInput = h('input', {
-    type: 'password',
-    placeholder: 'Paste your GivEnergy API key',
-    autocomplete: 'off',
-    spellcheck: 'false',
-  });
-  const hostInput = h('input', {
-    type: 'text',
-    value: (App.state.ui && App.state.ui.givenergyLocalHost) || '',
-    placeholder: 'auto — scan this network, or e.g. 192.168.0.253',
-    spellcheck: 'false',
-  });
-  keyInput.addEventListener('input', () => drawKeyPanel());
+  const isAllDay = (slot) =>
+    (!slot.from && !slot.to) || (Boolean(slot.from) && slot.from === slot.to);
 
-  async function refresh(announce) {
-    if (loading) return;
-    loading = true;
-    refreshButton.disabled = true;
-    if (announce) statusHint.textContent = 'Reading the GivEnergy cloud…';
-    try {
-      latest = await api.givenergy.status();
-      App.givenergy = latest;
-      keyState = await api.givenergy.keyStatus();
-      App.givenergyKey = keyState;
-      statusHint.textContent = '';
-      if (announce) {
-        if (latest.ok) toast('GivEnergy readings updated', 'ok');
-        else toast(latest.error, 'error');
-      }
-    } catch (error) {
-      latest = { ok: false, configured: Boolean(keyState && keyState.configured), error: error.message };
-      statusHint.textContent = error.message;
-      if (announce) toast(error.message, 'error');
-    } finally {
-      loading = false;
-      refreshButton.disabled = false;
-      if (!disposed) draw();
-    }
+  function addSlot(kind) {
+    if (tariff[kind].length >= 8) return;
+    tariff[kind].push(blankSlot());
+    draw();
   }
 
-  async function saveKey() {
-    try {
-      const result = await api.givenergy.saveKey(keyInput.value);
-      keyInput.value = '';
-      toast(
-        result.verified
-          ? 'Token stored and confirmed by GivEnergy'
-          : `Token stored, but not confirmed yet: ${result.verification}`,
-        result.verified ? 'ok' : 'error'
-      );
-      await refresh(false);
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  }
-
-  async function verifyNow() {
-    try {
-      const result = await api.givenergy.verifyKey();
-      toast(result.verified ? 'GivEnergy confirmed the stored token' : result.error, result.verified ? 'ok' : 'error');
-      await refresh(false);
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  }
-
-  async function clearKey() {
-    const confirmed = await confirmDialog('Remove the stored GivEnergy API key from this PC?');
-    if (!confirmed) return;
-    try {
-      await api.givenergy.clearKey();
-      latest = null;
-      App.givenergy = null;
-      toast('GivEnergy API key removed', 'ok');
-      await refresh(false);
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  }
-
-  function drawKeyPanel() {
-    const configured = Boolean(keyState && keyState.configured);
-    const encrypted = Boolean(keyState && keyState.encryptionAvailable);
-    /* "no key" means nothing is in the vault yet — text typed into the box is
-       not stored until Save key succeeds. */
-    const typed = Boolean(keyInput.value.trim());
-    /* The verdict is persisted in the app state, so a rejected token still
-       reads as unconfirmed after a restart. */
-    const stored = keyState && keyState.verification;
-    const badge = configured
-      ? stored && stored.verified === false
-        ? { cls: 'warn', text: 'stored · unconfirmed' }
-        : { cls: 'ok', text: 'key stored' }
-      : { cls: 'warn', text: typed ? 'typed, not saved' : 'no key stored' };
-    clear(keyPanel);
-    keyPanel.append(
-      h(
-        'div',
-        { class: 'panel-head' },
-        h('h2', null, 'GivEnergy cloud account'),
-        h('span', { class: `badge ${badge.cls}` }, badge.text)
-      ),
-      h(
-        'div',
-        { class: 'panel-body stack' },
-        h(
-          'div',
-          { class: 'hint' },
-          configured
-            ? 'Readings come from api.givenergy.cloud only when the local inverter cannot answer. The token is decrypted in the main process only, so this window never holds it.'
-            : typed
-              ? 'The token in the box is not stored yet — press Save key. Local readings work without it.'
-              : 'Local readings need no token. A token is only used when the inverter cannot be reached on the LAN (and for EV charger data). Create one at givenergy.cloud under Account → API keys.'
-        ),
-        field(configured ? 'Replace key' : 'API key', keyInput),
-        h(
-          'div',
-          { class: 'widget-actions' },
-          h('button', { class: 'primary', onclick: saveKey }, configured ? 'Replace key' : 'Save key'),
-          configured ? h('button', { class: 'ghost', onclick: verifyNow }, 'Verify with cloud') : null,
-          configured ? h('button', { class: 'danger', onclick: clearKey }, 'Forget key') : null
-        ),
-        h(
-          'div',
-          { class: 'hint' },
-          keyState
-            ? `Vault: ${keyState.backend}${encrypted ? '' : ' — encryption unavailable, so no key can be stored'}`
-            : 'Vault state unknown'
-        ),
-        stored && stored.verified === false
-          ? h('div', { class: 'hint' }, `Not confirmed by GivEnergy: ${stored.detail}${stored.at ? ` (checked ${timeAgo(stored.at)})` : ''}`)
-          : null,
-        stored && stored.verified
-          ? h('div', { class: 'hint' }, `GivEnergy confirmed this token${stored.at ? ` ${timeAgo(stored.at)}` : ''}.`)
-          : null
-      )
-    );
-  }
-
-  function drawDataPanel() {
-    clear(dataPanel);
-    const head = h(
-      'div',
-      { class: 'panel-head' },
-      h('h2', null, 'Live readings'),
-      h(
-        'span',
-        { class: 'hint' },
-        latest && latest.ok
-          ? `${latest.source === 'local modbus' ? 'local modbus' : 'api.givenergy.cloud'} · updated ${timeAgo(latest.fetchedAt)}`
-          : 'read-only'
-      )
-    );
-
-    if (!latest) {
-      dataPanel.append(head, h('div', { class: 'panel-body hint' }, 'Reading…'));
-      return;
-    }
-
-    if (!latest.ok) {
-      dataPanel.append(
-        head,
-        h(
-          'div',
-          { class: 'panel-body stack' },
-          h('div', { class: 'widget-error' }, latest.error),
-          latest.localError ? h('div', { class: 'hint' }, `Local: ${latest.localError}`) : null,
-          h(
-            'div',
-            { class: 'hint' },
-            'These numbers are not cached: with neither the local inverter nor the cloud answering there is nothing to show. Nothing is guessed.'
-          )
-        )
-      );
-      return;
-    }
-
-    const reading = latest;
-    const today = reading.today || {};
-    const battery = reading.battery || {};
-    const grid = reading.grid || {};
-    const ev = reading.ev;
-
-    const cards = h(
-      'div',
-      { class: 'grid-3' },
-      statCard('Solar', reading.solar.kw, 'kW', 'Generation right now'),
-      statCard('Home', reading.home.kw, 'kW', 'Consumption right now'),
-      statCard(
-        'Battery',
-        battery.percent,
-        '%',
-        battery.kw === null
-          ? 'Charge level'
-          : `${battery.flow} ${Math.abs(battery.kw)} kW · ${battery.energyKWh === null ? '—' : battery.energyKWh} of ${battery.capacityKWh === null ? '—' : battery.capacityKWh} kWh`,
-        { label: battery.flow || 'unknown', tone: battery.flow === 'idle' ? 'warn' : 'ok' }
-      ),
-      statCard(
-        'Grid',
-        grid.kw,
-        'kW',
-        grid.flow === 'idle' ? 'Neither importing nor exporting' : `${grid.flow} right now`,
-        { label: grid.flow || 'unknown', tone: grid.flow === 'importing' ? 'warn' : 'ok' }
-      ),
-      ev
-        ? statCard('EV charger', ev.kw, 'kW', `${ev.status}${ev.sessionKwh === null ? '' : ` · ${ev.sessionKwh} kWh this session`}`)
-        : statCard(
-            'EV charger',
-            null,
-            'kW',
-            reading.source === 'local modbus' ? 'Cloud only — the local register block does not carry it' : 'No EV charger on this account'
-          )
-    );
-
-    const totals = h(
-      'div',
-      { class: 'grid-2', style: { 'margin-top': '14px' } },
-      h(
-        'div',
-        { class: 'panel' },
-        h('div', { class: 'panel-head' }, h('h2', null, 'Today')),
-        h(
-          'div',
-          { class: 'panel-body stack' },
-          kv('Solar', today.solar, 'kWh'),
-          kv('Consumption', today.consumption, 'kWh'),
-          kv('Grid import', today.gridImport, 'kWh'),
-          kv('Grid export', today.gridExport, 'kWh')
-        )
-      ),
-      h(
-        'div',
-        { class: 'panel' },
-        h('div', { class: 'panel-head' }, h('h2', null, 'System')),
-        h(
-          'div',
-          { class: 'panel-body stack' },
-          kv('Inverter', reading.inverter.serial, ''),
-          kv('Battery charge', today.batteryCharge, 'kWh'),
-          kv('Battery discharge', today.batteryDischarge, 'kWh'),
-          kv('AC charge', today.acCharge === undefined ? today.evCharge : today.acCharge, 'kWh'),
-          kv('Reported by API', reading.apiTime, '')
-        )
-      )
-    );
-
-    const alerts = (reading.alerts || []).map((alert) =>
-      h(
-        'div',
-        { class: 'kv' },
-        h('span', { class: `badge ${alert.severity === 'critical' ? 'bad' : 'warn'}` }, alert.severity),
-        h('span', null, alert.message)
-      )
-    );
-
-    dataPanel.append(
-      head,
-      h(
-        'div',
-        { class: 'panel-body stack' },
-        cards,
-        alerts.length ? h('div', { class: 'stack' }, alerts) : null,
-        totals,
-        h(
-          'div',
-          { class: 'hint' },
-          'Read-only: Helios reads this account and never sends a control command to GivEnergy. Auto-refresh runs every 60 s while this view is open.'
-        )
-      )
-    );
-  }
-
-  async function saveHost() {
-    try {
-      const ui = await api.ui.update({ givenergyLocalHost: hostInput.value.trim() });
-      App.state.ui = ui;
-      toast(ui.givenergyLocalHost ? `Local inverter set to ${ui.givenergyLocalHost}` : 'Cleared — Helios will scan this network', 'ok');
-      await refresh(false);
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  }
-
-  function localRecord() {
-    return (App.state.ui && App.state.ui.givenergyLocalControl) || null;
-  }
-
-  function seedLocalDrafts(values) {
-    const control = values && values.control;
-    if (!control) return;
-    localChargeDraft = {
-      start: (control.chargeSlot1 && control.chargeSlot1.start) || '',
-      end: (control.chargeSlot1 && control.chargeSlot1.end) || '',
-      enabled: Boolean(control.enableCharge),
-      targetSoc:
-        control.chargeTargetSoc === null || control.chargeTargetSoc === undefined
-          ? ''
-          : String(control.chargeTargetSoc),
-    };
-    localBatteryDraft = {
-      reserve:
-        control.batteryReserve === null || control.batteryReserve === undefined ? '' : String(control.batteryReserve),
-      cutoff:
-        control.batteryCutoff === null || control.batteryCutoff === undefined ? '' : String(control.batteryCutoff),
-    };
-  }
-
-  async function readLocalControl(announce) {
-    if (localControlBusy) return;
-    localControlBusy = true;
-    localControlError = '';
-    drawLocalPanel();
-    try {
-      localControlValues = await api.givenergy.localState();
-      publishInfo = await api.givenergy.publishCost().catch(() => publishInfo);
-      seedLocalDrafts(localControlValues);
-      /* The read is free and judges nothing: slot 1 may have been changed in
-         the portal since 23:00 → 06:00, and "Verify" is what compares. */
-      const slot = localControlValues.control.chargeSlot1;
-      if (announce) {
-        toast(`Registers read: slot 1 reads ${slot.start || '?'} → ${slot.end || '?'}`, 'ok');
-      }
-    } catch (error) {
-      localControlValues = null;
-      localControlError = error.message;
-      if (announce) toast(error.message, 'error');
-    } finally {
-      localControlBusy = false;
-      if (!disposed) drawLocalPanel();
-    }
-  }
-
-  async function confirmLocalControl() {
-    const control = localControlValues && localControlValues.control;
-    const slot = control && control.chargeSlot1;
-    if (!slot) {
-      toast('Read the registers first', 'error');
-      return;
-    }
-    const confirmed = await confirmDialog(
-      `Confirm that the portal’s own Timed Charge reads slot 1 ${slot.start || '?'} → ${slot.end || '?'}, the same values shown here? This records the verification without spending a call.`
-    );
-    if (!confirmed) return;
-    try {
-      const verified = await api.givenergy.localConfirm();
-      localControlValues = verified;
-      toast(`Verified by hand: slot 1 reads ${slot.start} → ${slot.end}`, 'ok');
-      await refresh(false);
-    } catch (error) {
-      toast(error.message, 'error');
-    } finally {
-      if (!disposed) drawLocalPanel();
-    }
-  }
-
-  async function toggleLocalControl(enabled) {
-    const record = localRecord();
-    if (enabled) {
-      const confirmed = await confirmDialog(
-        `Enable local writes? Check these against the portal first — slot 1 ${localChargeDraft.start || '?'} → ${localChargeDraft.end || '?'}, reserve ${localBatteryDraft.reserve || '?'}%, cutoff ${localBatteryDraft.cutoff || '?'}%.${record && record.verified ? '' : ' Read the registers and confirm them first; none of this needs an API call.'}`
-      );
-      if (!confirmed) return;
-    }
-    try {
-      await api.givenergy.localEnable(enabled);
-      toast(enabled ? 'Local control enabled' : 'Local control disabled', 'ok');
-      await refresh(false);
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  }
-
-  async function saveLocalCharge() {
-    const confirmed = await confirmDialog(
-      `Write slot 1 to the inverter over the LAN: ${localChargeDraft.start || '?'} → ${localChargeDraft.end || '?'}, ${localChargeDraft.enabled ? 'enabled' : 'disabled'}, target ${localChargeDraft.targetSoc || '?'}%?`
-    );
-    if (!confirmed) return;
-    try {
-      const result = await api.givenergy.localSaveCharge({
-        start: localChargeDraft.start,
-        end: localChargeDraft.end,
-        enabled: localChargeDraft.enabled === true,
-        targetSoc: localChargeDraft.targetSoc,
-      });
-      toast(`Slot 1 written and read back (${result.written} registers)`, 'ok');
-      await readLocalControl(false);
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  }
-
-  async function saveLocalBattery() {
-    const confirmed = await confirmDialog(
-      `Write the battery options over the LAN: reserve ${localBatteryDraft.reserve || '?'}%, cutoff ${localBatteryDraft.cutoff || '?'}%?`
-    );
-    if (!confirmed) return;
-    try {
-      const result = await api.givenergy.localSaveBattery({
-        reserve: localBatteryDraft.reserve,
-        cutoff: localBatteryDraft.cutoff,
-      });
-      toast(`Battery options written and read back (${result.written.length})`, 'ok');
-      await readLocalControl(false);
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  }
-
-  async function publishToPortal() {
-    let info = { calls: 4, blocked: false, resetsAt: '' };
-    try {
-      info = await api.givenergy.publishCost();
-    } catch {
-      /* Keep the confirmation honest even if the count cannot be read. */
-    }
-    if (info.blocked) {
-      toast(
-        `The token’s allowance is spent until ${info.resetsAt || 'midnight UK time'}, so nothing was sent. Write slot 1 over the LAN instead.`,
-        'error'
-      );
-      return;
-    }
-    const confirmed = await confirmDialog(
-      `Publish to the GivEnergy portal: slot 1 ${localChargeDraft.start || '?'} → ${localChargeDraft.end || '?'} (${localChargeDraft.enabled ? 'enabled' : 'disabled'}, target ${localChargeDraft.targetSoc || '?'}%), reserve ${localBatteryDraft.reserve || '?'}%, cutoff ${localBatteryDraft.cutoff || '?'}%? This writes through the cloud and spends ${info.calls} of the token’s 48 calls a day.`
-    );
-    if (!confirmed) return;
-    try {
-      const result = await api.givenergy.publishSettings({
-        start: localChargeDraft.start,
-        end: localChargeDraft.end,
-        enabled: localChargeDraft.enabled === true,
-        targetSoc: localChargeDraft.targetSoc,
-        reserve: localBatteryDraft.reserve,
-        cutoff: localBatteryDraft.cutoff,
-      });
-      toast(`Published to the portal: ${result.written.join(', ')}`, 'ok');
-      publishInfo = null;
-      await refresh(false);
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  }
-
-  /** Publishing is the cloud path: it is deliberately apart from the local
-      editor, because it spends the token's calls and the LAN write does not. */
-  function publishBlock() {
-    if (!localControlValues) return null;
-    const info = publishInfo || { calls: 4, blocked: false, resetsAt: '' };
-    const openPortal = () => {
-      const button = document.querySelector('[data-nav="givportal"]');
-      if (button) button.click();
-    };
-    return h(
-      'section',
-      { class: 'stack', style: { 'border-top': '1px solid rgba(148,163,184,0.18)', 'padding-top': '12px' } },
-      h('h3', null, 'Publish to the GivEnergy portal (API token)'),
-      h(
-        'div',
-        { class: 'hint' },
-        info.blocked
-          ? `The token’s 48-call allowance is spent until ${info.resetsAt || 'midnight UK time'}: nothing can be published until then. Write slot 1 over the LAN instead, or change it in the GivEnergy portal panel.`
-          : `Separate from the LAN write above: this sends slot 1, the reserve and the cutoff through api.givenergy.cloud, as the portal’s own pages do — one account lookup for all three writes, ${info.calls} of the token’s 48 calls a day.`
-      ),
-      h(
-        'div',
-        { class: 'widget-actions' },
-        h(
-          'button',
-          { class: info.blocked ? 'ghost' : 'primary', onclick: () => publishToPortal() },
-          info.blocked ? 'Publish when the allowance resets' : 'Publish to the portal'
-        ),
-        h('button', { class: 'ghost', onclick: openPortal }, 'Open the GivEnergy portal panel')
-      )
-    );
-  }
-
-  function localControlBlock() {
-    const record = localRecord();
-    const enabled = Boolean(record && record.verified && record.enabled);
-    const verified = Boolean(record && record.verified);
-    const badge = enabled ? { cls: 'ok', text: 'enabled' } : verified ? { cls: 'warn', text: 'confirmed, not enabled' } : { cls: 'warn', text: 'not confirmed' };
-    const values = localControlValues;
-    const control = values && values.control;
-    const rows = [];
-    if (control) {
-      const slot1 = control.chargeSlot1;
-      const line = (label, value, extra) => h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, value), extra || null);
-      /* Every register is named with the register it came from and whether
-         its own enable flag is on, so a stored-but-disabled slot cannot
-         look like an active one. */
-      const state = (on) => h('span', { class: `badge ${on ? 'ok' : 'warn'}` }, on ? 'enabled' : 'disabled');
-      rows.push(line('Timed charge slot 1 · HR 94/95', `${slot1.start || '?'} → ${slot1.end || '?'}`, state(control.enableCharge)));
-      rows.push(line('Timed charge slot 2 · HR 31/32', `${control.chargeSlot2.start || '?'} → ${control.chargeSlot2.end || '?'}`, h('span', { class: 'hint' }, 'read-only')));
-      rows.push(line('Timed export slot 1 · HR 56/57', `${control.dischargeSlot1.start || '?'} → ${control.dischargeSlot1.end || '?'}`, state(control.enableDischarge)));
-      rows.push(line('Timed export slot 2 · HR 44/45', `${control.dischargeSlot2.start || '?'} → ${control.dischargeSlot2.end || '?'}`, h('span', { class: 'hint' }, 'read-only')));
-      rows.push(line('Battery reserve / cutoff · HR 110/114', `${control.batteryReserve === null ? '?' : control.batteryReserve}% / ${control.batteryCutoff === null ? '?' : control.batteryCutoff}%`));
-      rows.push(line('Charge target / capacity · HR 116/55', `${control.chargeTargetSoc === null ? '?' : control.chargeTargetSoc}% / ${control.batteryCapacityAh === null ? '?' : control.batteryCapacityAh} Ah`));
-      rows.push(line('Charge / discharge rate · HR 111/112', `${control.chargeRate === null ? '?' : control.chargeRate} / ${control.dischargeRate === null ? '?' : control.dischargeRate}`));
-    }
-    const editors = enabled
-      ? [
-          h('h3', null, 'Timed charge (slot 1)'),
-          h(
-            'div',
-            { class: 'widget-actions' },
-            h('input', { type: 'time', value: localChargeDraft.start, style: { width: '110px' }, onchange: (event) => { localChargeDraft.start = event.target.value; } }),
-            h('span', { class: 'hint' }, 'to'),
-            h('input', { type: 'time', value: localChargeDraft.end, style: { width: '110px' }, onchange: (event) => { localChargeDraft.end = event.target.value; } }),
-            h('label', { class: 'hint' }, h('input', { type: 'checkbox', checked: localChargeDraft.enabled === true, onchange: (event) => { localChargeDraft.enabled = event.target.checked; } }), ' enabled'),
-            h('input', { type: 'number', min: 4, max: 100, step: 1, value: localChargeDraft.targetSoc, placeholder: 'target %', style: { width: '92px' }, onchange: (event) => { localChargeDraft.targetSoc = event.target.value; } }),
-            h('button', { class: 'primary', onclick: () => saveLocalCharge() }, 'Write slot 1 over the LAN (no token)')
-          ),
-          h('h3', null, 'Battery options'),
-          h(
-            'div',
-            { class: 'widget-actions' },
-            h('span', { class: 'hint' }, 'Reserve %'),
-            h('input', { type: 'number', min: 4, max: 100, step: 1, value: localBatteryDraft.reserve, style: { width: '86px' }, onchange: (event) => { localBatteryDraft.reserve = event.target.value; } }),
-            h('span', { class: 'hint' }, 'Cutoff %'),
-            h('input', { type: 'number', min: 4, max: 100, step: 1, value: localBatteryDraft.cutoff, style: { width: '86px' }, onchange: (event) => { localBatteryDraft.cutoff = event.target.value; } }),
-            h('button', { class: 'primary', onclick: () => saveLocalBattery() }, 'Save reserve and cutoff')
-          ),
-        ]
-      : [];
-    const publish = [];
-    return h(
-      'section',
-      { class: 'stack', style: { 'border-top': '1px solid rgba(148,163,184,0.18)', 'padding-top': '12px' } },
-      h(
-        'div',
-        { class: 'widget-actions' },
-        h('h3', null, 'Local control'),
-        h('span', { class: `badge ${badge.cls}` }, badge.text)
-      ),
-      h(
-        'div',
-        { class: 'hint' },
-                  'Writes go to the dongle holding registers over the LAN, so they cost none of the token’s 48 calls a day. Nothing is written until you read the registers, check slot 1 against the portal, and confirm it here — the confirmation itself uses no API call.'
-      ),
-      h(
-        'div',
-        { class: 'widget-actions' },
-        h('button', { class: 'ghost', onclick: () => readLocalControl(true) }, localControlBusy ? 'Reading…' : 'Read registers'),
-        h('button', { class: 'ghost', onclick: () => confirmLocalControl() }, 'I checked it in the portal'),
-        h('button', { class: enabled ? 'danger' : 'primary', onclick: () => toggleLocalControl(!enabled) }, enabled ? 'Disable local control' : 'Enable local control')
-      ),
-      localControlError ? h('div', { class: 'widget-error' }, localControlError) : null,
-      ...rows,
-      ...editors,
-      ...publish
-    );
+  function removeSlot(kind, index) {
+    tariff[kind].splice(index, 1);
+    if (!tariff[kind].length) tariff[kind].push(blankSlot());
+    draw();
   }
 
   function useTodayReadings() {
     const today = (latest && latest.today) || {};
     const day = new Date().toISOString().slice(0, 10);
-    if (today.gridImport !== undefined && today.gridImport !== null) tariff.importKwh = String(today.gridImport);
-    if (today.gridExport !== undefined && today.gridExport !== null) tariff.exportKwh = String(today.gridExport);
     tariff.from = day;
     tariff.to = day;
+    const importSlot = tariff.import.find((slot) => isAllDay(slot));
+    const exportSlot = tariff.export.find((slot) => isAllDay(slot));
+    const known = today.gridImport !== undefined || today.gridExport !== undefined;
+    if (!known) {
+      toast('The inverter has no today readings yet; refresh it, or use the half-hourly flows.', 'error');
+    } else if (!importSlot) {
+      toast('Today’s readings need an all-day import slot (00:00 → 00:00); the half-hourly flows split a period across slots.', 'error');
+    } else {
+      if (today.gridImport !== undefined && today.gridImport !== null) importSlot.kwh = String(today.gridImport);
+      if (today.gridExport !== undefined && today.gridExport !== null && exportSlot) {
+        exportSlot.kwh = String(today.gridExport);
+      }
+      toast('Today’s readings are in the all-day slot; press Calculate cost.', 'ok');
+    }
     draw();
   }
 
   async function calculateTariff() {
     try {
       tariffResult = await api.givenergy.tariff(tariff);
-      toast(`Cost for ${tariffResult.days} day${tariffResult.days === 1 ? '' : 's'}: £${tariffResult.totalPounds.toFixed(2)}`, 'ok');
+      toast(
+        `Cost for ${tariffResult.days} day${tariffResult.days === 1 ? '' : 's'}: £${tariffResult.totalPounds.toFixed(2)}`,
+        'ok'
+      );
     } catch (error) {
       tariffResult = null;
       toast(error.message, 'error');
@@ -671,26 +163,33 @@ export function render(host, app) {
     }
   }
 
-  /** Real half-hourly flows replace the entered share; a refused read
-      leaves the fields exactly as they were. */
+  /** Real half-hourly flows fill the usage of each slot; a refused read
+      leaves the slots exactly as they were. */
   async function useFlows() {
     try {
       const usage = await api.givenergy.flows({
         from: tariff.from,
         to: tariff.to,
-        cheapStart: tariff.cheapStart,
-        cheapEnd: tariff.cheapEnd,
+        import: tariff.import,
+        export: tariff.export,
       });
-      tariff.importKwh = String(usage.importedKwh);
-      tariff.cheapKwh = String(usage.cheapKwh);
-      tariff.exportKwh = String(usage.exportedKwh);
+      usage.importKwh.forEach((kwh, index) => {
+        if (tariff.import[index]) tariff.import[index].kwh = String(kwh);
+      });
+      if (Array.isArray(usage.exportKwh)) {
+        usage.exportKwh.forEach((kwh, index) => {
+          if (tariff.export[index]) tariff.export[index].kwh = String(kwh);
+        });
+      }
+      const uncovered =
+        usage.uncoveredKwh > 0 ? ` ${usage.uncoveredKwh} kWh fell outside every import slot.` : '';
       toast(
-        `${usage.points} half-hourly points: ${usage.cheapKwh} kWh inside the cheap window over ${usage.days} day${usage.days === 1 ? '' : 's'}.`,
-        'ok'
+        `${usage.points} half-hourly points: ${usage.importedKwh} kWh in, ${usage.exportedKwh} kWh out.${uncovered}`,
+        uncovered ? 'error' : 'ok'
       );
       await calculateTariff();
     } catch (error) {
-      toast(`${error.message} The share you entered is unchanged.`, 'error');
+      toast(`${error.message} The slots you entered are unchanged.`, 'error');
     }
   }
 
@@ -704,57 +203,73 @@ export function render(host, app) {
     }
   }
 
-  /** Cost for a period from the usage entered: arithmetic only, so this
-      panel never sends a request and never spends a call. */
+  /** Import and export tariffs are slots: a time, a rate and the usage in it.
+      The usage comes from the slots, the half-hourly flows or the today
+      readings; nothing here sends a request until the flows button is used. */
   function tariffPanel() {
     const today = (latest && latest.today) || {};
     const row = (label, value) =>
       h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, value));
-    const input = (key, label, attrs) =>
+    const field = (label, control) =>
       h(
         'label',
         { class: 'field', style: { display: 'grid', gap: '4px', minWidth: '0' } },
         h('span', null, label),
-        h(
-          'input',
-          Object.assign(
-            {
-              value: tariff[key] === undefined || tariff[key] === null ? '' : String(tariff[key]),
-              onchange: (event) => {
-                tariff[key] = event.target.value;
-              },
-              style: { width: '100%', minWidth: '0' },
+        control
+      );
+    const input = (slot, kind, index, key, attrs) =>
+      h(
+        'input',
+        Object.assign(
+          {
+            value: slot[key] === undefined || slot[key] === null ? '' : String(slot[key]),
+            onchange: (event) => {
+              if (kind === null) tariff[key] = event.target.value;
+              else tariff[kind][index][key] = event.target.value;
             },
-            attrs || {}
-          )
+            style: { width: '100%', minWidth: '0' },
+          },
+          attrs || {}
         )
       );
-    const grid = (columns, ...fields) =>
+    const slotRow = (kind, index, slot) =>
       h(
         'div',
         {
           class: 'widget-actions',
           style: {
             display: 'grid',
-            'grid-template-columns': `repeat(${columns}, minmax(0, 1fr))`,
-            gap: '10px',
+            'grid-template-columns': 'repeat(4, minmax(0, 1fr)) 34px',
+            gap: '8px',
             'align-items': 'end',
           },
         },
-        ...fields
+        field('From', input(slot, kind, index, 'from', { type: 'time' })),
+        field('To', input(slot, kind, index, 'to', { type: 'time' })),
+        field('p/kWh', input(slot, kind, index, 'pencePerKwh', { type: 'number', min: 0, step: 0.01 })),
+        field('kWh', input(slot, kind, index, 'kwh', { type: 'number', min: 0, step: 0.01 })),
+        h(
+          'button',
+          { class: 'ghost', title: 'Remove this slot', onclick: () => removeSlot(kind, index) },
+          '✕'
+        )
       );
+    const slots = (kind, label) => [
+      h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, `${tariff[kind].length} slot${tariff[kind].length === 1 ? '' : 's'}`)),
+      ...tariff[kind].map((slot, index) => slotRow(kind, index, slot)),
+      h(
+        'div',
+        { class: 'widget-actions' },
+        h('button', { class: 'ghost', onclick: () => addSlot(kind) }, `Add ${kind} slot`),
+        h(
+          'span',
+          { class: 'hint' },
+          'Leave the times empty for all day; slots must not overlap, and one all-day slot cannot sit beside others.'
+        )
+      ),
+    ];
     const result = tariffResult;
     const todayKnown = today.gridImport !== undefined || today.gridExport !== undefined;
-    const windowHours = (() => {
-      const from = String(tariff.cheapStart || '').match(/^(\d{1,2}):(\d{2})$/);
-      const to = String(tariff.cheapEnd || '').match(/^(\d{1,2}):(\d{2})$/);
-      if (!from || !to) return null;
-      const start = Number(from[1]) * 60 + Number(from[2]);
-      const end = Number(to[1]) * 60 + Number(to[2]);
-      if (start === end) return null;
-      return Math.round((((end - start + 1440) % 1440) / 60) * 10) / 10;
-    })();
-    const groupTitle = (text) => h('div', { class: 'mono hint' }, text);
     return h(
       'section',
       { class: 'panel' },
@@ -765,7 +280,7 @@ export function render(host, app) {
         h(
           'span',
           { class: 'badge ok' },
-          windowHours ? `${windowHours} h cheap window` : 'no cheap window'
+          `${tariff.import.length} import · ${tariff.export.length} export`
         )
       ),
       h(
@@ -774,37 +289,30 @@ export function render(host, app) {
         h(
           'div',
           { class: 'hint' },
-          'Cost for the period you choose, from the usage you enter. Leave “of which cheap kWh” blank and the share is spread evenly over the cheap window and labelled estimated; type it and your number wins; Use half-hourly flows reads the real import instead.'
+          'Enter the import and export tariffs as time slots with a rate; the usage per slot comes from what you type, from the half-hourly flows, or from the today readings in an all-day slot. Nothing above the cloud line spends a call.'
         ),
-        groupTitle('RATES'),
-        grid(
-          4,
-          input('standingPencePerDay', 'Standing charge p/day', { type: 'number', min: 0, step: 0.01 }),
-          input('standardPencePerKwh', 'Standard p/kWh', { type: 'number', min: 0, step: 0.01 }),
-          input('cheapPencePerKwh', 'Cheap p/kWh', { type: 'number', min: 0, step: 0.01 }),
-          input('exportPencePerKwh', 'Export p/kWh', { type: 'number', min: 0, step: 0.01 })
-        ),
-        groupTitle('PERIOD'),
-        grid(
-          4,
-          input('cheapStart', 'Cheap window from', { type: 'time' }),
-          input('cheapEnd', 'Cheap window to', { type: 'time' }),
-          input('from', 'Period from', { type: 'date' }),
-          input('to', 'Period to', { type: 'date' })
-        ),
+        h('div', { class: 'mono hint' }, 'IMPORT TARIFF'),
+        ...slots('import', 'Import'),
+        h('div', { class: 'mono hint' }, 'EXPORT TARIFF'),
+        ...slots('export', 'Export'),
+        h('div', { class: 'mono hint' }, 'PERIOD'),
         h(
           'div',
-          { class: 'hint' },
-          windowHours
-            ? `The cheap window is ${windowHours} h of 24, so an even spread puts ${Math.round(windowHours * 100 / 24)}% of the import in it.`
-            : 'Set the cheap window to two different times; without it the cheap share is what you enter.'
-        ),
-        groupTitle('USAGE'),
-        grid(
-          3,
-          input('importKwh', 'Grid import kWh', { type: 'number', min: 0, step: 0.01 }),
-          input('cheapKwh', 'of which cheap kWh', { type: 'number', min: 0, step: 0.01 }),
-          input('exportKwh', 'Grid export kWh', { type: 'number', min: 0, step: 0.01 })
+          {
+            class: 'widget-actions',
+            style: {
+              display: 'grid',
+              'grid-template-columns': 'repeat(3, minmax(0, 1fr))',
+              gap: '10px',
+              'align-items': 'end',
+            },
+          },
+          field(
+            'Standing charge p/day',
+            input(tariff, null, 0, 'standingPencePerDay', { type: 'number', min: 0, step: 0.01 })
+          ),
+          field('Period from', input(tariff, null, 0, 'from', { type: 'date' })),
+          field('Period to', input(tariff, null, 0, 'to', { type: 'date' }))
         ),
         h(
           'div',
@@ -814,11 +322,7 @@ export function render(host, app) {
             { class: 'ghost', onclick: () => useTodayReadings() },
             `Use today’s readings${todayKnown ? ` (${today.gridImport || 0} in, ${today.gridExport || 0} out kWh)` : ''}`
           ),
-          h(
-            'button',
-            { class: 'ghost', onclick: () => useFlows() },
-            'Use half-hourly flows'
-          ),
+          h('button', { class: 'ghost', onclick: () => useFlows() }, 'Use half-hourly flows'),
           h('span', { class: 'hint' }, 'flows cost 1 call'),
           h('button', { class: 'primary', onclick: () => calculateTariff() }, 'Calculate cost'),
           h('button', { class: 'ghost', onclick: () => saveTariff() }, 'Save tariff')
@@ -828,18 +332,23 @@ export function render(host, app) {
               'div',
               { class: 'stack' },
               row('Period', `${result.days} day${result.days === 1 ? '' : 's'}`),
-              row(
-                'Import',
-                `${result.importedKwh} kWh — ${result.cheapKwh} cheap at ${tariff.cheapPencePerKwh || 0}p, ${result.standardKwh} standard at ${tariff.standardPencePerKwh || 0}p${result.estimatedCheap ? ` (cheap share estimated over ${result.windowHours} h)` : ''}`
+              ...result.importLines.map((line) =>
+                row(
+                  `Import ${line.label}`,
+                  `${line.kwh} kWh × ${line.rate}p = £${(line.pence / 100).toFixed(2)}`
+                )
               ),
-              row('Export', `${result.exportedKwh} kWh at ${tariff.exportPencePerKwh || 0}p`),
-              row('Import cost', `£${(result.importPence / 100).toFixed(2)}`),
-              row('Export credit', `−£${(result.exportPence / 100).toFixed(2)}`),
+              ...result.exportLines.map((line) =>
+                row(
+                  `Export ${line.label}`,
+                  `${line.kwh} kWh × ${line.rate}p = −£${(line.pence / 100).toFixed(2)}`
+                )
+              ),
               row('Standing charge', `£${(result.standingPence / 100).toFixed(2)}`),
               row('Total', `£${result.totalPounds.toFixed(2)}`),
               row('Effective rate', `${result.effectivePencePerKwh}p/kWh imported`)
             )
-          : h('div', { class: 'hint' }, 'Enter the tariff and the period, then Calculate cost.')
+          : h('div', { class: 'hint' }, 'Fill the slots and the period, then Calculate cost.')
       )
     );
   }

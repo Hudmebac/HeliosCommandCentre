@@ -852,59 +852,96 @@ test('a spent allowance never blocks the hand check or the LAN write', async () 
   assert.equal(client.publishCost().blocked, true);
 });
 
-test('tariff cost: a period costs the usage at both rates plus the standing charge', async () => {
+test('tariff cost: each slot prices its own usage, and a flat export slot credits the export', async () => {
   const http = cloud([]);
   const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http });
   const cost = await client.tariffCost({
     standingPencePerDay: 48.5,
-    standardPencePerKwh: 25.5,
-    cheapPencePerKwh: 9,
-    exportPencePerKwh: 15,
-    importKwh: 28,
-    cheapKwh: 10,
-    exportKwh: 4,
     from: '2026-12-01',
     to: '2026-12-02',
+    import: [
+      { from: '23:00', to: '06:00', pencePerKwh: 9, kwh: 10 },
+      { from: '06:00', to: '23:00', pencePerKwh: 25.5, kwh: 18 },
+    ],
+    export: [{ pencePerKwh: 15, kwh: 4 }],
   });
-
   assert.equal(cost.days, 2);
-  assert.equal(cost.standardKwh, 18);
+  assert.equal(cost.importedKwh, 28);
+  assert.equal(cost.exportedKwh, 4);
   assert.equal(cost.importPence, 549);
-  assert.equal(cost.standingPence, 97);
   assert.equal(cost.exportPence, 60);
+  assert.equal(cost.standingPence, 97);
   assert.equal(cost.totalPence, 586);
   assert.equal(cost.totalPounds, 5.86);
   assert.equal(cost.effectivePencePerKwh, 23.07);
+  assert.deepEqual(
+    cost.importLines.map((line) => line.label),
+    ['23:00 → 06:00', '06:00 → 23:00']
+  );
+  assert.deepEqual(
+    cost.exportLines.map((line) => line.label),
+    ['all day']
+  );
   assert.equal(http.calls.length, 0);
 });
 
-test('tariff cost: a period with no usage is just its standing charge', async () => {
+test('tariff cost: slots with no usage are just the standing charge', async () => {
   const client = createGivEnergyClient({ secrets: secretStore('key'), http: cloud([]) });
-  const cost = await client.tariffCost({ standingPencePerDay: 50, from: '2026-12-03', to: '2026-12-03' });
+  const cost = await client.tariffCost({
+    standingPencePerDay: 50,
+    from: '2026-12-03',
+    to: '2026-12-03',
+    import: [{ pencePerKwh: 30 }],
+    export: [{ pencePerKwh: 15 }],
+  });
   assert.equal(cost.days, 1);
   assert.equal(cost.importedKwh, 0);
+  assert.equal(cost.importPence, 0);
   assert.equal(cost.totalPence, 50);
   assert.equal(cost.effectivePencePerKwh, 0);
 });
 
-test('tariff cost: the cheap share cannot exceed the whole import, and dates are required', async () => {
+test('tariff cost: overlapping slots, mixed all-day slots and bad times are refused', async () => {
   const client = createGivEnergyClient({ secrets: secretStore('key'), http: cloud([]) });
+  const base = { from: '2026-12-01', to: '2026-12-02', import: [{ pencePerKwh: 25 }] };
   await assert.rejects(
     () =>
-      client.tariffCost({
-        importKwh: 5,
-        cheapKwh: 9,
-        from: '2026-12-01',
-        to: '2026-12-02',
-      }),
-    /is more than the whole import/
+      client.tariffCost(
+        Object.assign({}, base, {
+          import: [
+            { from: '23:00', to: '06:00', pencePerKwh: 9 },
+            { from: '05:00', to: '12:00', pencePerKwh: 25 },
+          ],
+        })
+      ),
+    /slots 1 and 2 overlap/
   );
   await assert.rejects(
-    () => client.tariffCost({ importKwh: 5, from: '2026-12-02', to: '2026-12-01' }),
+    () => client.tariffCost(Object.assign({}, base, { import: [{ pencePerKwh: 9 }, { pencePerKwh: 25 }] })),
+    /only one all-day slot/
+  );
+  await assert.rejects(
+    () =>
+      client.tariffCost(
+        Object.assign({}, base, {
+          import: [{ pencePerKwh: 9 }, { from: '06:00', to: '23:00', pencePerKwh: 25 }],
+        })
+      ),
+    /cannot mix an all-day slot/
+  );
+  await assert.rejects(
+    () => client.tariffCost(Object.assign({}, base, { import: [{ from: '25:00', to: '06:00', pencePerKwh: 9 }] })),
+    /needs both times/
+  );
+  await assert.rejects(
+    () => client.tariffCost(Object.assign({}, base, { import: [{ pencePerKwh: -1 }] })),
+    /rate \(p\/kWh\)/
+  );
+  await assert.rejects(() => client.tariffCost({ import: [{ pencePerKwh: 25 }] }), /from and a to date/);
+  await assert.rejects(
+    () => client.tariffCost({ from: '2026-12-02', to: '2026-12-01', import: [{ pencePerKwh: 25 }] }),
     /ends before it starts/
   );
-  await assert.rejects(() => client.tariffCost({ importKwh: 5 }), /from and a to date/);
-  await assert.rejects(() => client.tariffCost({ cheapPencePerKwh: -1 }), /Cheap rate/);
 });
 
 test('ev commands: each command carries the payload the API expects', async () => {
@@ -932,37 +969,7 @@ test('ev commands: each command carries the payload the API expects', async () =
   );
 });
 
-test('tariff cost: a blank cheap share is spread over the window and labelled estimated', async () => {
-  const client = createGivEnergyClient({ secrets: secretStore('key'), http: cloud([]) });
-  const cost = await client.tariffCost({
-    standardPencePerKwh: 25,
-    cheapPencePerKwh: 10,
-    importKwh: 48,
-    from: '2026-12-01',
-    to: '2026-12-01',
-    cheapStart: '23:00',
-    cheapEnd: '05:00',
-  });
-  assert.equal(cost.estimatedCheap, true);
-  assert.equal(cost.windowHours, 6);
-  assert.equal(cost.cheapKwh, 12);
-  assert.equal(cost.standardKwh, 36);
-  assert.equal(cost.importPence, 1020);
-
-  const typed = await client.tariffCost({
-    cheapPencePerKwh: 10,
-    importKwh: 48,
-    cheapKwh: 3,
-    from: '2026-12-01',
-    to: '2026-12-01',
-    cheapStart: '23:00',
-    cheapEnd: '05:00',
-  });
-  assert.equal(typed.estimatedCheap, false);
-  assert.equal(typed.cheapKwh, 3);
-});
-
-test('half-hourly flows: the cheap share is the real import inside the window', async () => {
+test('half-hourly flows: each half hour lands in the slot that covers it', async () => {
   const http = cloud([
     { match: '/communication-device', json: account().devices },
     {
@@ -982,14 +989,19 @@ test('half-hourly flows: the cheap share is the real import inside the window', 
   const usage = await client.flowUsage({
     from: '2026-12-01',
     to: '2026-12-02',
-    cheapStart: '23:00',
-    cheapEnd: '06:00',
+    import: [
+      { from: '23:00', to: '06:00', pencePerKwh: 9 },
+      { from: '06:00', to: '23:00', pencePerKwh: 25 },
+    ],
+    export: [{ pencePerKwh: 15 }],
   });
   assert.equal(usage.days, 2);
   assert.equal(usage.points, 5);
+  assert.deepEqual(usage.importKwh, [4, 8]);
+  assert.deepEqual(usage.exportKwh, [1.5]);
   assert.equal(usage.importedKwh, 12);
-  assert.equal(usage.cheapKwh, 4);
   assert.equal(usage.exportedKwh, 1.5);
+  assert.equal(usage.uncoveredKwh, 0);
   const request = http.requests.find((entry) => entry.url.includes('/energy-flows'));
   assert.equal(request.method, 'POST');
   assert.deepEqual(JSON.parse(request.body), {
@@ -998,17 +1010,31 @@ test('half-hourly flows: the cheap share is the real import inside the window', 
     grouping: 0,
     types: [2, 3, 4, 6],
   });
+
+  const uncovered = await client.flowUsage({
+    from: '2026-12-01',
+    to: '2026-12-02',
+    import: [{ from: '06:00', to: '23:00', pencePerKwh: 25 }],
+  });
+  assert.deepEqual(uncovered.importKwh, [8]);
+  assert.equal(uncovered.uncoveredKwh, 4);
 });
 
-test('half-hourly flows: a long period, a closed window and empty flows are refused with what to do', async () => {
+test('half-hourly flows: a long period, a missing slot and empty flows are refused', async () => {
   const client = createGivEnergyClient({ secrets: secretStore('key'), http: cloud([]) });
+  const importSlots = [{ pencePerKwh: 25 }];
   await assert.rejects(
-    () => client.flowUsage({ from: '2026-01-01', to: '2026-06-01', cheapStart: '23:00', cheapEnd: '06:00' }),
+    () =>
+      client.flowUsage({
+        from: '2026-01-01',
+        to: '2026-06-01',
+        import: importSlots,
+      }),
     /at most 31 days/
   );
   await assert.rejects(
-    () => client.flowUsage({ from: '2026-12-01', to: '2026-12-02', cheapStart: '23:00', cheapEnd: '23:00' }),
-    /two different HH:MM times/
+    () => client.flowUsage({ from: '2026-12-01', to: '2026-12-02', import: [] }),
+    /Give the import tariff a slot/
   );
   const empty = createGivEnergyClient({
     secrets: secretStore('key'),
@@ -1018,23 +1044,23 @@ test('half-hourly flows: a long period, a closed window and empty flows are refu
     ]),
   });
   await assert.rejects(
-    () => empty.flowUsage({ from: '2026-12-01', to: '2026-12-02', cheapStart: '23:00', cheapEnd: '06:00' }),
+    () => empty.flowUsage({ from: '2026-12-01', to: '2026-12-02', import: importSlots }),
     /no half-hourly flows/
   );
-  const daytime = createGivEnergyClient({
+  const quiet = createGivEnergyClient({
     secrets: secretStore('key'),
     http: cloud([
       { match: '/communication-device', json: account().devices },
-      { match: '/energy-flows', json: { data: [{ start_time: '2026-12-02 12:00', data: { 3: 2 } }] } },
+      { match: '/energy-flows', json: { data: [{ start_time: '2026-12-02 12:00', data: { 2: 0 } }] } },
     ]),
   });
   await assert.rejects(
-    () => daytime.flowUsage({ from: '2026-12-02', to: '2026-12-02', cheapStart: '23:00', cheapEnd: '06:00' }),
-    /No import fell inside the cheap window/
+    () => quiet.flowUsage({ from: '2026-12-02', to: '2026-12-02', import: importSlots }),
+    /came back empty/
   );
 });
 
-test('half-hourly flows: a 429 is reported and the entered share is untouched', async () => {
+test('half-hourly flows: a 429 is reported and the entered usage is untouched', async () => {
   const http = cloud([
     { match: '/communication-device', json: account().devices },
     {
@@ -1045,8 +1071,9 @@ test('half-hourly flows: a 429 is reported and the entered share is untouched', 
     },
   ]);
   const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http });
+  const slots = [{ pencePerKwh: 25 }];
   await assert.rejects(
-    () => client.flowUsage({ from: '2026-12-01', to: '2026-12-02', cheapStart: '23:00', cheapEnd: '06:00' }),
+    () => client.flowUsage({ from: '2026-12-01', to: '2026-12-02', import: slots }),
     /rate-limited this key/
   );
   assert.equal(client.publishCost().blocked, true);
