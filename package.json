@@ -1,0 +1,48 @@
+{
+  "name": "helios-command-centre",
+  "productName": "Helios Command Centre",
+  "version": "1.0.0",
+  "description": "Local-first Windows command centre for home-network devices, services and web-managed systems.",
+  "main": "src/main/main.js",
+  "author": "Helios",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "smoke": "electron . --smoke",
+    "test": "node --test \"tests/*.test.js\"",
+    "diagnose": "node scripts/diagnose.js",
+    "discover": "node scripts/discover.js",
+    "tuya:capture": "node scripts/tuya-capture.js",
+    "package": "electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron": "^45.4.1",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "local.helios.commandcentre",
+    "productName": "Helios Command Centre",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
+  "dependencies": {
+    "alexa-remote2": "^8.1.1"
+  }
+}
