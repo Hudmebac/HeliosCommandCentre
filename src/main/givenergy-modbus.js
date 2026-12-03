@@ -1,6 +1,6 @@
 'use strict';
 /**
- * GivEnergy local Modbus TCP client (read-only).
+ * GivEnergy local Modbus TCP client.
  *
  * The inverter's Wi-Fi/Ethernet dongle speaks GivEnergy's Modbus variant on
  * port 8899: a normal MBAP header (tid 0x5959, pid 0x0001, uid 0x01, fid 0x02),
@@ -8,9 +8,10 @@
  * the real function code, the register block, and a CRC-16/Modbus over the six
  * function bytes. Responses carry the inverter serial after the address.
  *
- * This module only ever sends function 0x04 (read input registers) and 0x03
- * (read holding registers). It never writes a register, so it cannot change a
- * schedule, a mode or a battery limit.
+ * Reads use function 0x04 (input registers, live readings) and 0x03 (holding
+ * registers, configuration). Writes use 0x06 (write single holding register),
+ * which the firmware implements, and every write is followed by a read-back of
+ * the same register: only a read-back that matches counts as written.
  *
  * Register numbers are the published givenergy-modbus map:
  *   IR 17/19 PV energy today per string, IR 18/20 PV power per string,
@@ -43,7 +44,13 @@ function crc16(bytes) {
 }
 
 function buildRequest(base, count, functionCode) {
-  const body = Buffer.from([ADDRESS, functionCode, base >> 8, base & 0xff, count >> 8, count & 0xff]);
+  return buildPdu(functionCode, base, count);
+}
+
+/** One dongle frame: address, inner function, and two 16-bit words. Reads
+    carry a base and a count, writes a register and its value. */
+function buildPdu(functionCode, first, second) {
+  const body = Buffer.from([ADDRESS, functionCode, first >> 8, first & 0xff, second >> 8, second & 0xff]);
   const crc = crc16(body);
   const swapped = ((crc & 0xff) << 8) | (crc >> 8);
   const pdu = Buffer.concat([
@@ -116,6 +123,154 @@ function readBlock(host, options) {
       });
     });
   });
+}
+
+/** Holding registers this app shows or writes, from the published
+    givenergy-modbus single-phase map. Slot 1 is the pair confirmed on this
+    inverter (HR 94/95 read 23:00 → 06:00); slot 2's pair read 00:01 → 00:04,
+    so slot 2 stays read-only until something confirms it. */
+const CONTROL_REGISTERS = {
+  chargeSlot1: { start: 94, end: 95 },
+  chargeSlot2: { start: 31, end: 32 },
+  dischargeSlot1: { start: 56, end: 57 },
+  dischargeSlot2: { start: 44, end: 45 },
+  enableCharge: 96,
+  enableDischarge: 59,
+  batteryReserve: 110,
+  batteryCutoff: 114,
+  chargeTargetSoc: 116,
+  batteryCapacityAh: 55,
+  chargeRate: 111,
+  dischargeRate: 112,
+};
+
+const TIME_TEXT = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** The dongle stores a slot time as hhmm: 23:00 is 2300, 06:00 is 600. */
+function timeToRegister(text) {
+  const value = String(text || '').trim();
+  if (!TIME_TEXT.test(value)) return null;
+  const parts = value.split(':');
+  return Number(parts[0]) * 100 + Number(parts[1]);
+}
+
+function registerToTime(raw) {
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0 || value > 2359) return null;
+  const hours = Math.floor(value / 100);
+  const minutes = value % 100;
+  if (hours > 23 || minutes > 59) return null;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+function slotOf(values, pair) {
+  const at = (register) => (register < values.length ? values[register] : null);
+  const start = at(pair.start);
+  const end = at(pair.end);
+  return { startRaw: start, endRaw: end, start: registerToTime(start), end: registerToTime(end) };
+}
+
+/** Read the holding-register control block: two 60-register reads, and the
+    dongle requires a 60-aligned base. */
+async function readControlRegisters(host, options) {
+  const opts = options || {};
+  if (!host) return { ok: false, error: 'no inverter address set' };
+  const low = await readBlock(host, { base: 0, count: BLOCK, functionCode: 3, timeoutMs: opts.timeoutMs });
+  if (!low.ok) return { ok: false, error: low.error };
+  const high = await readBlock(host, { base: BLOCK, count: BLOCK, functionCode: 3, timeoutMs: opts.timeoutMs });
+  if (!high.ok) return { ok: false, error: high.error };
+  const values = low.registers.concat(high.registers);
+  const at = (register) => (register < values.length ? values[register] : null);
+  return {
+    ok: true,
+    inverter: low.inverter,
+    dongle: low.dongle,
+    registers: values,
+    control: {
+      chargeSlot1: slotOf(values, CONTROL_REGISTERS.chargeSlot1),
+      chargeSlot2: slotOf(values, CONTROL_REGISTERS.chargeSlot2),
+      dischargeSlot1: slotOf(values, CONTROL_REGISTERS.dischargeSlot1),
+      dischargeSlot2: slotOf(values, CONTROL_REGISTERS.dischargeSlot2),
+      enableCharge: at(CONTROL_REGISTERS.enableCharge) === 1,
+      enableDischarge: at(CONTROL_REGISTERS.enableDischarge) === 1,
+      batteryReserve: at(CONTROL_REGISTERS.batteryReserve),
+      batteryCutoff: at(CONTROL_REGISTERS.batteryCutoff),
+      chargeTargetSoc: at(CONTROL_REGISTERS.chargeTargetSoc),
+      batteryCapacityAh: at(CONTROL_REGISTERS.batteryCapacityAh),
+      chargeRate: at(CONTROL_REGISTERS.chargeRate),
+      dischargeRate: at(CONTROL_REGISTERS.dischargeRate),
+    },
+  };
+}
+
+/** Send one write frame (function 0x06) and wait briefly for any reply. */
+function writeRegister(host, options) {
+  const opts = options || {};
+  const port = Number(opts.port) || PORT;
+  const timeoutMs = Number(opts.timeoutMs) || TIMEOUT_MS;
+  const register = Number(opts.register);
+  const value = Number(opts.value);
+  return new Promise((resolve) => {
+    if (!host) {
+      resolve({ ok: false, error: 'no inverter address set' });
+      return;
+    }
+    if (!Number.isInteger(register) || register < 1 || register > 0xffff) {
+      resolve({ ok: false, error: `HR ${register} is not a register to write` });
+      return;
+    }
+    if (register === 163) {
+      resolve({ ok: false, error: 'HR 163 reboots the inverter, so this app will not write it' });
+      return;
+    }
+    if (!Number.isInteger(value) || value < 0 || value > 0xffff) {
+      resolve({ ok: false, error: `${value} is not a value a register can hold` });
+      return;
+    }
+    const socket = net.connect({ host, port });
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket.destroy();
+      } catch {
+        /* closed anyway */
+      }
+      resolve(result);
+    };
+    /* A dongle may answer a write or stay quiet: the read-back is the
+       evidence either way, so a quiet socket is not a failure here. */
+    socket.setTimeout(timeoutMs, () => finish({ ok: true, acknowledged: false }));
+    socket.on('connect', () => socket.write(buildPdu(0x06, register, value)));
+    socket.on('error', (error) => finish({ ok: false, error: `${host}:${port} ${error.code || error.message}` }));
+    socket.on('data', () => finish({ ok: true, acknowledged: true }));
+  });
+}
+
+/** Write a holding register, then read it back: a write only counts when the
+    inverter itself reports the same value afterwards. */
+async function setRegister(host, options) {
+  const opts = options || {};
+  const register = Number(opts.register);
+  const value = Number(opts.value);
+  const sent = await writeRegister(host, Object.assign({}, opts, { register, value }));
+  if (!sent.ok) return sent;
+  const check = await readControlRegisters(host, { timeoutMs: opts.timeoutMs });
+  if (!check.ok) {
+    return { ok: false, register, value, error: `wrote HR ${register}, but the read-back failed: ${check.error}` };
+  }
+  const actual = register < check.registers.length ? check.registers[register] : null;
+  if (actual !== value) {
+    return {
+      ok: false,
+      register,
+      value,
+      actual,
+      error: `the inverter still reports ${actual} for HR ${register}, so it did not take ${value}`,
+    };
+  }
+  return { ok: true, register, value, actual };
 }
 
 function signed(value) {
@@ -360,7 +515,14 @@ module.exports = {
   readLocal,
   discoverLocal,
   readBlock,
+  readControlRegisters,
+  writeRegister,
+  setRegister,
+  timeToRegister,
+  registerToTime,
+  CONTROL_REGISTERS,
   buildRequest,
+  buildPdu,
   crc16,
   decodeSnapshot,
   PORT,

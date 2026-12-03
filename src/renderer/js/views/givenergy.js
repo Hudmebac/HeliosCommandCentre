@@ -47,6 +47,11 @@ export function render(host, app) {
   let latest = App.givenergy || null;
   let keyState = App.givenergyKey || null;
   let loading = false;
+  let localControlValues = null;
+  let localControlBusy = false;
+  let localControlError = '';
+  let localChargeDraft = { start: '', end: '', enabled: false, targetSoc: '' };
+  let localBatteryDraft = { reserve: '', cutoff: '' };
   let disposed = false;
 
   const statusHint = h('span', { class: 'hint' }, '');
@@ -352,6 +357,199 @@ export function render(host, app) {
     }
   }
 
+  function localRecord() {
+    return (App.state.ui && App.state.ui.givenergyLocalControl) || null;
+  }
+
+  function seedLocalDrafts(values) {
+    const control = values && values.control;
+    if (!control) return;
+    localChargeDraft = {
+      start: (control.chargeSlot1 && control.chargeSlot1.start) || '',
+      end: (control.chargeSlot1 && control.chargeSlot1.end) || '',
+      enabled: Boolean(control.enableCharge),
+      targetSoc:
+        control.chargeTargetSoc === null || control.chargeTargetSoc === undefined
+          ? ''
+          : String(control.chargeTargetSoc),
+    };
+    localBatteryDraft = {
+      reserve:
+        control.batteryReserve === null || control.batteryReserve === undefined ? '' : String(control.batteryReserve),
+      cutoff:
+        control.batteryCutoff === null || control.batteryCutoff === undefined ? '' : String(control.batteryCutoff),
+    };
+  }
+
+  async function readLocalControl(announce) {
+    if (localControlBusy) return;
+    localControlBusy = true;
+    localControlError = '';
+    drawLocalPanel();
+    try {
+      localControlValues = await api.givenergy.localState();
+      seedLocalDrafts(localControlValues);
+      if (!localControlValues.knownMatch) {
+        const slot = localControlValues.control.chargeSlot1;
+        localControlError = `Slot 1 reads ${slot.start || '?'} → ${slot.end || '?'}, not the known Timed Charge ${localControlValues.known.start} → ${localControlValues.known.end}.`;
+      }
+      if (announce) {
+        toast(
+          localControlValues.knownMatch
+            ? `Registers match the known Timed Charge ${localControlValues.known.start} → ${localControlValues.known.end}`
+            : localControlError,
+          localControlValues.knownMatch ? 'ok' : 'error'
+        );
+      }
+    } catch (error) {
+      localControlValues = null;
+      localControlError = error.message;
+      if (announce) toast(error.message, 'error');
+    } finally {
+      localControlBusy = false;
+      if (!disposed) drawLocalPanel();
+    }
+  }
+
+  async function verifyLocalControl() {
+    try {
+      const verified = await api.givenergy.localVerify();
+      localControlValues = verified;
+      localControlError = '';
+      seedLocalDrafts(verified);
+      toast(`Verified on ${verified.inverter}: slot 1 reads ${verified.control.chargeSlot1.start} → ${verified.control.chargeSlot1.end}`, 'ok');
+      await refresh(false);
+    } catch (error) {
+      localControlError = error.message;
+      toast(error.message, 'error');
+    } finally {
+      if (!disposed) drawLocalPanel();
+    }
+  }
+
+  async function toggleLocalControl(enabled) {
+    const record = localRecord();
+    if (enabled) {
+      const confirmed = await confirmDialog(
+        `Enable local writes? Check these against the portal first — slot 1 ${localChargeDraft.start || '?'} → ${localChargeDraft.end || '?'}, reserve ${localBatteryDraft.reserve || '?'}%, cutoff ${localBatteryDraft.cutoff || '?'}%.${record && record.verified ? '' : ' This also re-reads and verifies the registers.'}`
+      );
+      if (!confirmed) return;
+    }
+    try {
+      await api.givenergy.localEnable(enabled);
+      toast(enabled ? 'Local control enabled' : 'Local control disabled', 'ok');
+      await refresh(false);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  async function saveLocalCharge() {
+    const confirmed = await confirmDialog(
+      `Write slot 1 to the inverter over the LAN: ${localChargeDraft.start || '?'} → ${localChargeDraft.end || '?'}, ${localChargeDraft.enabled ? 'enabled' : 'disabled'}, target ${localChargeDraft.targetSoc || '?'}%?`
+    );
+    if (!confirmed) return;
+    try {
+      const result = await api.givenergy.localSaveCharge({
+        start: localChargeDraft.start,
+        end: localChargeDraft.end,
+        enabled: localChargeDraft.enabled === true,
+        targetSoc: localChargeDraft.targetSoc,
+      });
+      toast(`Slot 1 written and read back (${result.written} registers)`, 'ok');
+      await readLocalControl(false);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  async function saveLocalBattery() {
+    const confirmed = await confirmDialog(
+      `Write the battery options over the LAN: reserve ${localBatteryDraft.reserve || '?'}%, cutoff ${localBatteryDraft.cutoff || '?'}%?`
+    );
+    if (!confirmed) return;
+    try {
+      const result = await api.givenergy.localSaveBattery({
+        reserve: localBatteryDraft.reserve,
+        cutoff: localBatteryDraft.cutoff,
+      });
+      toast(`Battery options written and read back (${result.written.length})`, 'ok');
+      await readLocalControl(false);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  function localControlBlock() {
+    const record = localRecord();
+    const enabled = Boolean(record && record.verified && record.enabled);
+    const verified = Boolean(record && record.verified);
+    const badge = enabled ? { cls: 'ok', text: 'enabled' } : verified ? { cls: 'warn', text: 'verified, not enabled' } : { cls: 'warn', text: 'not verified' };
+    const values = localControlValues;
+    const control = values && values.control;
+    const rows = [];
+    if (control) {
+      const slot1 = control.chargeSlot1;
+      const line = (label, value, extra) => h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, value), extra || null);
+      rows.push(line('Timed charge slot 1', `${slot1.start || '?'} → ${slot1.end || '?'}`, h('span', { class: `badge ${values.knownMatch ? 'ok' : 'warn'}` }, values.knownMatch ? 'known 23:00 → 06:00' : 'does not match')));
+      rows.push(line('Charge slot 2 (read-only)', `${control.chargeSlot2.start || '?'} → ${control.chargeSlot2.end || '?'}`));
+      rows.push(line('Discharge slot 1 (read-only)', `${control.dischargeSlot1.start || '?'} → ${control.dischargeSlot1.end || '?'}`));
+      rows.push(line('Charge / discharge enable', `${control.enableCharge ? 'on' : 'off'} / ${control.enableDischarge ? 'on' : 'off'}`));
+      rows.push(line('Battery reserve / cutoff', `${control.batteryReserve === null ? '?' : control.batteryReserve}% / ${control.batteryCutoff === null ? '?' : control.batteryCutoff}%`));
+      rows.push(line('Charge target / capacity', `${control.chargeTargetSoc === null ? '?' : control.chargeTargetSoc}% / ${control.batteryCapacityAh === null ? '?' : control.batteryCapacityAh} Ah`));
+    }
+    const editors = enabled
+      ? [
+          h('h3', null, 'Timed charge (slot 1)'),
+          h(
+            'div',
+            { class: 'widget-actions' },
+            h('input', { type: 'time', value: localChargeDraft.start, style: { width: '110px' }, onchange: (event) => { localChargeDraft.start = event.target.value; } }),
+            h('span', { class: 'hint' }, 'to'),
+            h('input', { type: 'time', value: localChargeDraft.end, style: { width: '110px' }, onchange: (event) => { localChargeDraft.end = event.target.value; } }),
+            h('label', { class: 'hint' }, h('input', { type: 'checkbox', checked: localChargeDraft.enabled === true, onchange: (event) => { localChargeDraft.enabled = event.target.checked; } }), ' enabled'),
+            h('input', { type: 'number', min: 4, max: 100, step: 1, value: localChargeDraft.targetSoc, placeholder: 'target %', style: { width: '92px' }, onchange: (event) => { localChargeDraft.targetSoc = event.target.value; } }),
+            h('button', { class: 'primary', onclick: () => saveLocalCharge() }, 'Save slot 1')
+          ),
+          h('h3', null, 'Battery options'),
+          h(
+            'div',
+            { class: 'widget-actions' },
+            h('span', { class: 'hint' }, 'Reserve %'),
+            h('input', { type: 'number', min: 4, max: 100, step: 1, value: localBatteryDraft.reserve, style: { width: '86px' }, onchange: (event) => { localBatteryDraft.reserve = event.target.value; } }),
+            h('span', { class: 'hint' }, 'Cutoff %'),
+            h('input', { type: 'number', min: 4, max: 100, step: 1, value: localBatteryDraft.cutoff, style: { width: '86px' }, onchange: (event) => { localBatteryDraft.cutoff = event.target.value; } }),
+            h('button', { class: 'primary', onclick: () => saveLocalBattery() }, 'Save reserve and cutoff')
+          ),
+        ]
+      : [];
+    return h(
+      'section',
+      { class: 'stack', style: { 'border-top': '1px solid rgba(148,163,184,0.18)', 'padding-top': '12px' } },
+      h(
+        'div',
+        { class: 'widget-actions' },
+        h('h3', null, 'Local control'),
+        h('span', { class: `badge ${badge.cls}` }, badge.text)
+      ),
+      h(
+        'div',
+        { class: 'hint' },
+        'Writes go to the dongle holding registers over the LAN, so they cost none of the token’s 48 calls a day. Nothing is written until slot 1 reads the known Timed Charge 23:00 → 06:00.'
+      ),
+      h(
+        'div',
+        { class: 'widget-actions' },
+        h('button', { class: 'ghost', onclick: () => readLocalControl(true) }, localControlBusy ? 'Reading…' : 'Read registers'),
+        h('button', { class: 'ghost', onclick: () => verifyLocalControl() }, 'Verify'),
+        h('button', { class: enabled ? 'danger' : 'primary', onclick: () => toggleLocalControl(!enabled) }, enabled ? 'Disable local control' : 'Enable local control')
+      ),
+      localControlError ? h('div', { class: 'widget-error' }, localControlError) : null,
+      ...rows,
+      ...editors
+    );
+  }
+
   function drawLocalPanel() {
     const host = (App.state.ui && App.state.ui.givenergyLocalHost) || '';
     const usingLocal = Boolean(latest && latest.ok && latest.source === 'local modbus');
@@ -369,7 +567,7 @@ export function render(host, app) {
         h(
           'div',
           { class: 'hint' },
-          'Reads the inverter directly over Modbus TCP on port 8899 — no cloud request, so the token rate limit cannot bite. Leave it blank to scan this network once and remember what it finds.'
+          'Reads and control over Modbus TCP on port 8899 — no cloud request, so the token rate limit cannot bite. Leave it blank to scan this network once and remember what it finds.'
         ),
         field('Inverter address', hostInput),
         h(
@@ -386,7 +584,8 @@ export function render(host, app) {
             : host
               ? `Will try ${host} first, then the cloud.`
               : 'No address set yet: Helios scans this network, then falls back to the cloud.'
-        )
+        ),
+        localControlBlock()
       )
     );
   }
@@ -818,7 +1017,25 @@ export function render(host, app) {
   }
 
   function evSection() {
-    return sectionShell('EV charger', 'ev', 'Load charger', 3, () => [evBlock()]);
+    const openPortal = () => {
+      const button = document.querySelector('[data-nav="givportal"]');
+      if (button) button.click();
+    };
+    return h(
+      'section',
+      { class: 'stack', style: { 'border-top': '1px solid rgba(148,163,184,0.18)', 'padding-top': '12px' } },
+      h('h3', null, 'EV charger'),
+      h(
+        'div',
+        { class: 'hint' },
+        'The charger has no local register block in this app, so it stays on the GivEnergy portal, which uses no API token. Open the GivEnergy portal panel and use the charger there.'
+      ),
+      h(
+        'div',
+        { class: 'widget-actions' },
+        h('button', { class: 'primary', onclick: openPortal }, 'Open GivEnergy portal')
+      )
+    );
   }
 
   function drawControlPanel(message) {

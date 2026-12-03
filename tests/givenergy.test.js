@@ -532,3 +532,119 @@ test('a 429 repeats the allowance the API names and when it resets', async () =>
 
   await assert.rejects(() => client.controlState('battery'), /fair usage allowance of 48 calls/);
 });
+
+/** A local reader that answers from a fixed control block and records writes. */
+function localWriter(control, extra) {
+  const writes = [];
+  return Object.assign(
+    {
+      writes,
+      CONTROL_REGISTERS: {
+        chargeSlot1: { start: 94, end: 95 },
+        chargeSlot2: { start: 31, end: 32 },
+        dischargeSlot1: { start: 56, end: 57 },
+        dischargeSlot2: { start: 44, end: 45 },
+        enableCharge: 96,
+        enableDischarge: 59,
+        batteryReserve: 110,
+        batteryCutoff: 114,
+        chargeTargetSoc: 116,
+        batteryCapacityAh: 55,
+        chargeRate: 111,
+        dischargeRate: 112,
+      },
+      timeToRegister: (text) => {
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(text))) return null;
+        return Number(String(text).slice(0, 2)) * 100 + Number(String(text).slice(3, 5));
+      },
+      readControlRegisters: async () => ({ ok: true, inverter: 'FA2411G150', control }),
+      setRegister: async (host, options) => {
+        writes.push({ host, register: options.register, value: options.value });
+        return { ok: true, register: options.register, value: options.value, actual: options.value };
+      },
+    },
+    extra || {}
+  );
+}
+
+const KNOWN_BLOCK = {
+  chargeSlot1: { start: '23:00', end: '06:00', startRaw: 2300, endRaw: 600 },
+  chargeSlot2: { start: '00:01', end: '00:04', startRaw: 1, endRaw: 4 },
+  dischargeSlot1: { start: '19:30', end: '20:30', startRaw: 1930, endRaw: 2030 },
+  dischargeSlot2: { start: '00:00', end: '00:00', startRaw: 0, endRaw: 0 },
+  enableCharge: true,
+  enableDischarge: false,
+  batteryReserve: 4,
+  batteryCutoff: 4,
+  chargeTargetSoc: 100,
+  batteryCapacityAh: 372,
+  chargeRate: 19,
+  dischargeRate: 19,
+};
+
+function localState(record) {
+  const state = { ui: { givenergyLocalHost: '192.168.0.253', givenergyLocalControl: record || null } };
+  return { state, store: { get: () => state, update: (mutator) => { mutator(state); return state; } } };
+}
+
+test('local control matches the known Timed Charge before anything is written', async () => {
+  const { store } = localState();
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http: cloud([]), local: localWriter(KNOWN_BLOCK), store, log: () => {} });
+
+  const state = await client.localControl();
+  assert.equal(state.knownMatch, true);
+  assert.equal(state.control.chargeSlot1.start, '23:00');
+  assert.equal(state.control.chargeSlot1.end, '06:00');
+
+  const verified = await client.verifyLocalControl();
+  assert.equal(verified.record.verified, true);
+  assert.equal(verified.record.enabled, false);
+  // A cloud call was never needed for any of this.
+  assert.equal(cloud([]).calls.length, 0);
+});
+
+test('a register block that is not the known charge refuses verification', async () => {
+  const { store } = localState();
+  const shifted = Object.assign({}, KNOWN_BLOCK, {
+    chargeSlot1: { start: '23:00', end: '10:00', startRaw: 2300, endRaw: 1000 },
+  });
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http: cloud([]), local: localWriter(shifted), store, log: () => {} });
+  await assert.rejects(() => client.verifyLocalControl(), /do not match this account yet/);
+  await assert.rejects(() => client.localSaveBattery({ reserve: 10 }), /not enabled/);
+});
+
+test('local writes stay off until the account enables them', async () => {
+  const { store } = localState();
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http: cloud([]), local: localWriter(KNOWN_BLOCK), store, log: () => {} });
+  await assert.rejects(() => client.localSaveCharge({ start: '23:00', end: '06:00', enabled: true, targetSoc: 100 }), /not enabled/);
+  await assert.rejects(() => client.localSaveBattery({ reserve: 10 }), /not enabled/);
+});
+
+test('enabled local charge writes slot 1, the enable flag and the target', async () => {
+  const { store } = localState({ verified: true, enabled: true });
+  const local = localWriter(KNOWN_BLOCK);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http: cloud([]), local, store, log: () => {} });
+
+  const result = await client.localSaveCharge({ start: '23:30', end: '05:30', enabled: true, targetSoc: 100 });
+  assert.equal(result.written, 4);
+  assert.deepEqual(
+    local.writes.map((write) => [write.register, write.value]),
+    [[94, 2330], [95, 530], [96, 1], [116, 100]]
+  );
+});
+
+test('enabled local battery options write reserve and cutoff', async () => {
+  const { store } = localState({ verified: true, enabled: true });
+  const local = localWriter(KNOWN_BLOCK);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http: cloud([]), local, store, log: () => {} });
+
+  await client.localSaveBattery({ reserve: 10, cutoff: 20 });
+  assert.deepEqual(
+    local.writes.map((write) => [write.register, write.value]),
+    [[110, 10], [114, 20]]
+  );
+
+  local.writes.length = 0;
+  await assert.rejects(() => client.localSaveBattery({ reserve: 20, cutoff: 10 }), /reserve \(20%\) is above cutoff \(10%\)/);
+  assert.equal(local.writes.length, 0);
+});

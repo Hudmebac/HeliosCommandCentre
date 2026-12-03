@@ -142,6 +142,11 @@ contextBridge.exposeInMainWorld('helios', {
     savePreset: (presetId, settings) => call('helios:givenergy:preset:save', { presetId, settings }),
     setSolarCharging: (enabled) => call('helios:givenergy:solar:set', { enabled }),
     evCommand: (command, data) => call('helios:givenergy:ev:command', { command, data }),
+    localState: () => call('helios:givenergy:local:state'),
+    localVerify: () => call('helios:givenergy:local:verify'),
+    localEnable: (enabled) => call('helios:givenergy:local:enable', { enabled }),
+    localSaveCharge: (values) => call('helios:givenergy:local:charge', { values }),
+    localSaveBattery: (values) => call('helios:givenergy:local:battery', { values }),
   },
 
   recovery: {

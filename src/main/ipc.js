@@ -853,6 +853,16 @@ function createIpcLayer(container) {
     givenergy.setSolarCharging(Boolean(payload && payload.enabled))));
   expose('helios:givenergy:ev:command', guard('config.write', async (payload) =>
     givenergy.evCommand(payload && payload.command, payload && payload.data)));
+  // Local control writes straight to the dongle's holding registers, so it
+  // costs none of the token's 48 calls a day.
+  expose('helios:givenergy:local:state', guard('app.read', async () => givenergy.localControl()));
+  expose('helios:givenergy:local:verify', guard('config.write', async () => givenergy.verifyLocalControl()));
+  expose('helios:givenergy:local:enable', guard('config.write', async (payload) =>
+    givenergy.enableLocalControl(Boolean(payload && payload.enabled))));
+  expose('helios:givenergy:local:charge', guard('config.write', async (payload) =>
+    givenergy.localSaveCharge(payload && payload.values)));
+  expose('helios:givenergy:local:battery', guard('config.write', async (payload) =>
+    givenergy.localSaveBattery(payload && payload.values)));
 
   expose('helios:rea:status', guard('app.read', async () => rea.status()));
 

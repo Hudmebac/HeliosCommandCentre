@@ -663,6 +663,206 @@ function createGivEnergyClient(options) {
     return { ok: true, command, message: (answer && answer.message) || 'Command accepted.' };
   }
 
+  /* ------------------------------------------------- local control (LAN)
+     The dongle's holding registers carry the charge slots, the reserve and
+     the cutoff, so writes there cost none of the token's 48 calls a day.
+     Nothing is written until the map is verified on this inverter: slot 1
+     must read the known Timed Charge (23:00 → 06:00). */
+  const KNOWN_CHARGE_SLOT = {
+    start: '23:00',
+    end: '06:00',
+    note: 'the Timed Charge this account set for the cheap import rate',
+  };
+
+  function readLocalControlRecord() {
+    if (!store) return null;
+    try {
+      const record = (store.get().ui || {}).givenergyLocalControl;
+      if (!record || typeof record !== 'object') return null;
+      const number = (value) => (Number.isFinite(Number(value)) && value !== null ? Number(value) : null);
+      return {
+        verified: Boolean(record.verified),
+        enabled: Boolean(record.enabled),
+        verifiedAt: typeof record.verifiedAt === 'string' ? record.verifiedAt : '',
+        inverter: typeof record.inverter === 'string' ? record.inverter : '',
+        address: typeof record.address === 'string' ? record.address : '',
+        slot1: record.slot1 && typeof record.slot1 === 'object' ? record.slot1 : null,
+        reserve: number(record.reserve),
+        cutoff: number(record.cutoff),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function writeLocalControlRecord(patch) {
+    const base = readLocalControlRecord() || {
+      verified: false,
+      enabled: false,
+      verifiedAt: '',
+      inverter: '',
+      address: '',
+      slot1: null,
+      reserve: null,
+      cutoff: null,
+    };
+    const next = Object.assign({}, base, patch || {});
+    if (store) {
+      try {
+        store.update((state) => {
+          state.ui.givenergyLocalControl = next;
+        }, { reason: 'givenergy-local-control', snapshot: false });
+      } catch (error) {
+        log(`givenergy: could not record local control (${error.message})`);
+      }
+    }
+    return next;
+  }
+
+  /** Read the control registers and say whether slot 1 is the known charge. */
+  async function localControl() {
+    const host = localHostSetting();
+    if (!host) {
+      throw new Error('Set the inverter address in this view first: local control needs the inverter on the LAN.');
+    }
+    const read = await localReader.readControlRegisters(host, {});
+    if (!read.ok) throw new Error(read.error);
+    const record = readLocalControlRecord();
+    return {
+      ok: true,
+      address: host,
+      inverter: read.inverter,
+      control: read.control,
+      known: KNOWN_CHARGE_SLOT,
+      knownMatch:
+        read.control.chargeSlot1.start === KNOWN_CHARGE_SLOT.start &&
+        read.control.chargeSlot1.end === KNOWN_CHARGE_SLOT.end,
+      verified: Boolean(record && record.verified),
+      enabled: Boolean(record && record.enabled),
+      verifiedAt: (record && record.verifiedAt) || '',
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  /** Verify the map on this inverter before any write is allowed. */
+  async function verifyLocalControl() {
+    const state = await localControl();
+    const slot = state.control.chargeSlot1;
+    if (!state.knownMatch) {
+      writeLocalControlRecord({ verified: false, enabled: false });
+      throw new Error(
+        `Local registers do not match this account yet: slot 1 reads ${slot.start || '?'} → ${slot.end || '?'}, not the known Timed Charge ${KNOWN_CHARGE_SLOT.start} → ${KNOWN_CHARGE_SLOT.end}. Nothing will be written locally.`
+      );
+    }
+    const record = writeLocalControlRecord({
+      verified: true,
+      verifiedAt: state.fetchedAt,
+      inverter: state.inverter,
+      address: state.address,
+      slot1: { start: slot.start, end: slot.end },
+      reserve: state.control.batteryReserve,
+      cutoff: state.control.batteryCutoff,
+    });
+    log(`givenergy: local control verified on ${state.inverter} (slot 1 ${slot.start} → ${slot.end})`);
+    return Object.assign({}, state, { record });
+  }
+
+  async function enableLocalControl(enabled) {
+    if (enabled) {
+      /* Enabling always re-reads: a stale verification is not a verification. */
+      const verified = await verifyLocalControl();
+      writeLocalControlRecord({ enabled: true, verifiedAt: verified.fetchedAt });
+      log('givenergy: local control enabled');
+      return { ok: true, enabled: true, verified: true };
+    }
+    writeLocalControlRecord({ enabled: false });
+    log('givenergy: local control disabled');
+    return { ok: true, enabled: false };
+  }
+
+  function localGate() {
+    const record = readLocalControlRecord();
+    if (!record || !record.verified || !record.enabled) {
+      throw new Error(
+        'Local control is not enabled: read the registers, check them against the portal, then press Verify and Enable local control.'
+      );
+    }
+    const host = localHostSetting();
+    if (!host) throw new Error('Set the inverter address in this view first.');
+    return { record, host };
+  }
+
+  /** Timed charge slot 1, its enable flag and the charge target SOC. */
+  async function localSaveCharge(values) {
+    const { host } = localGate();
+    const enabled = Boolean(values && values.enabled);
+    const start = String((values && values.start) || '').trim();
+    const end = String((values && values.end) || '').trim();
+    const startRaw = localReader.timeToRegister(start);
+    const endRaw = localReader.timeToRegister(end);
+    if (startRaw === null || endRaw === null) throw new Error('A slot needs a start and an end time as HH:MM.');
+    if (start === end) throw new Error('The slot starts and ends at the same time.');
+    const target = Math.round(requireRange(values && values.targetSoc, 4, 100, 'Charge target SOC (%)'));
+    const registers = localReader.CONTROL_REGISTERS;
+    const plan = [
+      { register: registers.chargeSlot1.start, value: startRaw, label: 'Slot 1 start' },
+      { register: registers.chargeSlot1.end, value: endRaw, label: 'Slot 1 end' },
+      { register: registers.enableCharge, value: enabled ? 1 : 0, label: 'Charge enable' },
+      { register: registers.chargeTargetSoc, value: target, label: 'Charge target SOC' },
+    ];
+    const written = [];
+    for (const write of plan) {
+      const result = await localReader.setRegister(host, { register: write.register, value: write.value });
+      if (!result.ok) {
+        throw new Error(
+          `${write.label} was not written: ${result.error}${written.length ? ` (already written: ${written.join(', ')})` : ''}`
+        );
+      }
+      written.push(`${write.label} = ${write.value}`);
+    }
+    writeLocalControlRecord({ slot1: { start, end }, verifiedAt: new Date().toISOString() });
+    log(`givenergy: local charge schedule written (${written.join(', ')})`);
+    return { ok: true, written: written.length, slot: { start, end, enabled, targetSoc: target } };
+  }
+
+  /** The portal's operating range: battery reserve and cutoff. */
+  async function localSaveBattery(values) {
+    const { host } = localGate();
+    const readValue = (key, label) =>
+      values && values[key] !== undefined && values[key] !== null && values[key] !== ''
+        ? Math.round(requireRange(values[key], 4, 100, label))
+        : null;
+    const reserve = readValue('reserve', 'Battery reserve (%)');
+    const cutoff = readValue('cutoff', 'Battery cutoff (%)');
+    if (reserve === null && cutoff === null) throw new Error('Nothing to save: set the reserve or the cutoff first.');
+    if (reserve !== null && cutoff !== null && reserve > cutoff) {
+      throw new Error(
+        `The operating range is wrong: reserve (${reserve}%) is above cutoff (${cutoff}%). Set reserve at or below cutoff.`
+      );
+    }
+    const registers = localReader.CONTROL_REGISTERS;
+    const plan = [];
+    if (reserve !== null) plan.push({ register: registers.batteryReserve, value: reserve, label: 'Battery reserve (%)' });
+    if (cutoff !== null) plan.push({ register: registers.batteryCutoff, value: cutoff, label: 'Battery cutoff (%)' });
+    const written = [];
+    for (const write of plan) {
+      const result = await localReader.setRegister(host, { register: write.register, value: write.value });
+      if (!result.ok) {
+        throw new Error(
+          `${write.label} was not written: ${result.error}${written.length ? ` (already written: ${written.join(', ')})` : ''}`
+        );
+      }
+      written.push(`${write.label} = ${write.value}`);
+    }
+    writeLocalControlRecord({
+      reserve: reserve === null ? undefined : reserve,
+      cutoff: cutoff === null ? undefined : cutoff,
+      verifiedAt: new Date().toISOString(),
+    });
+    log(`givenergy: local battery options written (${written.join(', ')})`);
+    return { ok: true, written };
+  }
+
   async function read() {
     const fetchedAt = new Date().toISOString();
 
@@ -892,6 +1092,11 @@ function createGivEnergyClient(options) {
     setSolarCharging,
     evCommand,
     saveBatteryOptions,
+    localControl,
+    verifyLocalControl,
+    enableLocalControl,
+    localSaveCharge,
+    localSaveBattery,
   };
 }
 

@@ -108,3 +108,34 @@ test('a sweep reports what it is doing while it runs', async () => {
   assert.ok(events.some((event) => event.phase === 'scan' && event.done === 3));
   assert.ok(events.some((event) => event.phase === 'empty'));
 });
+
+test('a write frame carries the register and its value with the same crc', () => {
+  const frame = modbus.buildPdu(0x06, 94, 2300);
+  assert.equal(frame.length, 34);
+  assert.equal(frame.readUInt16BE(0), 0x5959);
+  assert.equal(frame.readUInt16BE(4), (frame.length - 8) + 2);
+  assert.equal(frame[26], 0x11);
+  assert.equal(frame[27], 0x06);
+  assert.equal(frame.readUInt16BE(28), 94);
+  assert.equal(frame.readUInt16BE(30), 2300);
+  const crc = modbus.crc16(Buffer.from([0x11, 0x06, 0, 94, (2300 >> 8) & 0xff, 2300 & 0xff]));
+  assert.equal(frame[32], crc & 0xff);
+  assert.equal(frame[33], crc >> 8);
+});
+
+test('slot times travel as hhmm, as the inverter reports them', () => {
+  // Read off the real inverter: HR 94/95 = 2300 / 600, the known Timed Charge.
+  assert.equal(modbus.timeToRegister('23:00'), 2300);
+  assert.equal(modbus.timeToRegister('06:00'), 600);
+  assert.equal(modbus.registerToTime(2300), '23:00');
+  assert.equal(modbus.registerToTime(600), '06:00');
+  assert.equal(modbus.registerToTime(30600), null);
+  assert.equal(modbus.timeToRegister('24:00'), null);
+  assert.equal(modbus.timeToRegister('00:60'), null);
+});
+
+test('the reboot register is refused without touching the network', async () => {
+  const result = await modbus.writeRegister('192.0.2.1', { register: 163, value: 1, timeoutMs: 1 });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /reboots the inverter/);
+});
