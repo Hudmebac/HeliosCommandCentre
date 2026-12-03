@@ -220,7 +220,50 @@ function createGivEnergyClient(options) {
       },
       timeoutMs: REQUEST_TIMEOUT_MS,
     });
-    return { url, ok: Boolean(response.ok), status: response.status, json: response.json, error: response.error };
+    /* Headers and body go back with the reply: the 429 body says exactly
+       which allowance ran out, and retry-after says when it resets. */
+    return {
+      url,
+      ok: Boolean(response.ok),
+      status: response.status,
+      headers: response.headers || null,
+      body: response.body || '',
+      json: response.json,
+      error: response.error,
+    };
+  }
+
+  function humanDuration(rawSeconds) {
+    const seconds = Number(rawSeconds);
+    if (!Number.isFinite(seconds) || seconds <= 0) return '';
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.round((seconds % 3600) / 60);
+    const parts = [];
+    if (hours) parts.push(`${hours} hour${hours === 1 ? '' : 's'}`);
+    if (minutes) parts.push(`${minutes} minute${minutes === 1 ? '' : 's'}`);
+    return parts.join(' ');
+  }
+
+  /** The API's own 429 body names the allowance and the reset time: repeat
+      that instead of guessing at a one-minute wait. */
+  function rateLimitMessage(response) {
+    const headers = response.headers || {};
+    let message = '';
+    if (response.json && typeof response.json.message === 'string') message = response.json.message;
+    else if (response.body) {
+      try {
+        const parsed = JSON.parse(response.body);
+        if (parsed && typeof parsed.message === 'string') message = parsed.message;
+      } catch {
+        message = '';
+      }
+    }
+    const retry = humanDuration(headers['retry-after']);
+    const parts = ['GivEnergy rate-limited this key (HTTP 429).'];
+    if (message) parts.push(message);
+    if (retry) parts.push(`The allowance resets in ${retry}.`);
+    parts.push('Local inverter readings do not use it.');
+    return parts.join(' ');
   }
 
   /** A message that says what to do, not just what went wrong. */
@@ -228,9 +271,7 @@ function createGivEnergyClient(options) {
     if (response.status === 401 || response.status === 403) {
       return `GivEnergy rejected the token (HTTP ${response.status}). Tokens expire and carry scopes, so generate a new one at givenergy.cloud → Account Settings → API Tokens with full scopes, and make sure the inverter is online.`;
     }
-    if (response.status === 429) {
-      return 'GivEnergy rate-limited this key (HTTP 429). Wait a minute, then refresh.';
-    }
+    if (response.status === 429) return rateLimitMessage(response);
     if (!response.status) {
       return `Could not reach api.givenergy.cloud: ${response.error || 'network error'}`;
     }
@@ -320,7 +361,29 @@ function createGivEnergyClient(options) {
         body: JSON.stringify(body || {}),
         timeoutMs: REQUEST_TIMEOUT_MS,
       })
-      .then((response) => ({ url, ok: Boolean(response.ok), status: response.status, json: response.json, error: response.error }));
+      .then((response) => ({
+        url,
+        ok: Boolean(response.ok),
+        status: response.status,
+        headers: response.headers || null,
+        body: response.body || '',
+        json: response.json,
+        error: response.error,
+      }));
+  }
+
+  /** A 200 can still carry {"success": false}: that is a refusal, and a
+      write must never look done when the inverter said no. */
+  function refusalOf(reply) {
+    if (!reply.ok) return '';
+    const answer = reply.json && reply.json.data;
+    if (answer && typeof answer === 'object' && answer.success === false) {
+      return answer.message || 'GivEnergy refused the write (success: false).';
+    }
+    if (reply.json && reply.json.success === false) {
+      return reply.json.message || 'GivEnergy refused the write (success: false).';
+    }
+    return '';
   }
 
   function requireRange(value, min, max, label) {
@@ -496,6 +559,13 @@ function createGivEnergyClient(options) {
         value: Math.round(requireRange(value, spec.min, spec.max, spec.label)),
       };
     });
+    /* The operating range is a pair: reserve must sit at or below cutoff. */
+    const byField = Object.fromEntries(checked.map((entry) => [entry.field, entry.value]));
+    if (byField.reserve !== undefined && byField.cutoff !== undefined && byField.reserve > byField.cutoff) {
+      throw new Error(
+        `The operating range is wrong: reserve (${byField.reserve}%) is above cutoff (${byField.cutoff}%). Set reserve at or below cutoff.`
+      );
+    }
     const key = requireKey();
     const account = await resolveAccount(key);
     if (!account.ok) throw new Error(account.error);
@@ -504,9 +574,10 @@ function createGivEnergyClient(options) {
       const reply = await post(key, `/inverter/${encodeURIComponent(account.serial)}/settings/${entry.id}/write`, {
         value: entry.value,
       });
-      if (!reply.ok) {
+      const refused = reply.ok ? refusalOf(reply) : describeFailure(reply);
+      if (refused) {
         throw new Error(
-          `${entry.label} was not written: ${describeFailure(reply)}${written.length ? ` (already written: ${written.join(', ')})` : ''}`
+          `${entry.label} was not written: ${refused}${written.length ? ` (already written: ${written.join(', ')})` : ''}`
         );
       }
       written.push(`${entry.label} = ${entry.value}`);
@@ -535,6 +606,8 @@ function createGivEnergyClient(options) {
     );
     controlCache = {};
     if (!reply.ok) throw new Error(describeFailure(reply));
+    const refused = refusalOf(reply);
+    if (refused) throw new Error(`GivEnergy did not accept the ${presetId} schedule: ${refused}`);
     log(`givenergy: saved ${presetId} (${enabled ? 'enabled' : 'disabled'}, ${slots.length} slots)`);
     return { ok: true, presetId, enabled, slots };
   }
@@ -549,6 +622,8 @@ function createGivEnergyClient(options) {
     });
     controlCache = {};
     if (!reply.ok) throw new Error(describeFailure(reply));
+    const refused = refusalOf(reply);
+    if (refused) throw new Error(`GivEnergy did not accept solar charging: ${refused}`);
     log(`givenergy: solar charging ${enabled ? 'on' : 'off'}`);
     return { ok: true, enabled: Boolean(enabled) };
   }
@@ -581,10 +656,9 @@ function createGivEnergyClient(options) {
     controlCache = {};
     if (!reply.ok) throw new Error(describeFailure(reply));
     /* A 200 can still carry {"success": false}: do not report that as done. */
+    const refused = refusalOf(reply);
+    if (refused) throw new Error(refused);
     const answer = reply.json && reply.json.data;
-    if (answer && answer.success === false) {
-      throw new Error(answer.message || `GivEnergy did not accept ${command}.`);
-    }
     log(`givenergy: ev ${command} accepted`);
     return { ok: true, command, message: (answer && answer.message) || 'Command accepted.' };
   }

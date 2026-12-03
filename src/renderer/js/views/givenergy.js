@@ -457,6 +457,15 @@ export function render(host, app) {
     for (const [field, value] of Object.entries(batteryDrafts)) {
       if (value !== '' && value !== null && value !== undefined) options[field] = Number(value);
     }
+    /* The operating range is a pair: pull the other end from the loaded value,
+       so reserve above cutoff is caught before any write. */
+    const loaded = (controlSections.battery && controlSections.battery.options) || [];
+    for (const [end, other] of [['reserve', 'cutoff'], ['cutoff', 'reserve']]) {
+      if (options[end] !== undefined && options[other] === undefined) {
+        const read = loaded.find((option) => option.field === other);
+        if (read && read.value !== null && read.value !== undefined) options[other] = read.value;
+      }
+    }
     const count = Object.keys(options).length;
     if (!count) {
       toast('Edit a battery option first', 'error');
@@ -493,6 +502,13 @@ export function render(host, app) {
   }
 
   async function setSolar(enabled) {
+    const confirmed = await confirmDialog(
+      `Turn solar charging ${enabled ? 'ON' : 'OFF'} on the inverter now? It writes setting 106 immediately.`
+    );
+    if (!confirmed) {
+      drawControlPanel();
+      return;
+    }
     try {
       await api.givenergy.setSolarCharging(enabled);
       toast(`Solar charging ${enabled ? 'on' : 'off'}`, 'ok');
@@ -714,7 +730,7 @@ export function render(host, app) {
     );
   }
 
-  function sectionShell(title, section, loadLabel, content) {
+  function sectionShell(title, section, loadLabel, cost, content) {
     const loaded = controlSections[section];
     const load = h(
       'button',
@@ -726,7 +742,11 @@ export function render(host, app) {
       /* append(null) would render the text "null", so filter first. */
       stack.append(
         ...[
-          h('div', { class: 'hint' }, 'Load it to read the current values: each value costs a cloud request.'),
+          h(
+            'div',
+            { class: 'hint' },
+            `Load it to read the current values: about ${cost} of the token's 48 calls a day.`
+          ),
           controlErrors[section] ? h('div', { class: 'widget-error' }, controlErrors[section]) : null,
           load,
         ].filter(Boolean)
@@ -770,7 +790,7 @@ export function render(host, app) {
   }
 
   function schedulesSection() {
-    return sectionShell('Timed charge, discharge and export', 'schedules', 'Load schedules', () => [
+    return sectionShell('Timed charge, discharge and export', 'schedules', 'Load schedules', 4, () => [
       solarBlock(),
       ...SCHEDULES.map((schedule) =>
         h('section', { class: 'stack' }, h('h3', null, schedule.label), scheduleBlock(schedule))
@@ -779,7 +799,7 @@ export function render(host, app) {
   }
 
   function batterySection() {
-    return sectionShell('Battery options', 'battery', 'Load battery options', (loaded) => [
+    return sectionShell('Battery options', 'battery', 'Load battery options', 4, (loaded) => [
       h(
         'div',
         { class: 'hint' },
@@ -791,7 +811,7 @@ export function render(host, app) {
   }
 
   function evSection() {
-    return sectionShell('EV charger', 'ev', 'Load charger', () => [evBlock()]);
+    return sectionShell('EV charger', 'ev', 'Load charger', 3, () => [evBlock()]);
   }
 
   function drawControlPanel(message) {
@@ -804,7 +824,7 @@ export function render(host, app) {
         'div',
         { class: 'hint' },
         message ||
-          'System mode: timed charge, timed discharge, timed export and the battery options. Writes go through api.givenergy.cloud; the readings above stay on the local inverter.'
+          'System mode: timed charge, timed discharge, timed export and the battery options. Writes go through api.givenergy.cloud, whose personal tokens allow 48 calls a day; the readings above stay on the local inverter.'
       )
     );
     if (!configured) {

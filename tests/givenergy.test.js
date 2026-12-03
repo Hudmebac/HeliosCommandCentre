@@ -44,7 +44,14 @@ function cloud(routes) {
       const route = routes.find((entry) => url.includes(entry.match));
       if (!route) return { ok: false, status: 404, error: `HTTP 404 from ${url}`, json: null };
       if (typeof route.status === 'number' && route.status !== 200) {
-        return { ok: false, status: route.status, error: `HTTP ${route.status} from ${url}`, json: null };
+        return {
+          ok: false,
+          status: route.status,
+          error: `HTTP ${route.status} from ${url}`,
+          json: null,
+          headers: route.headers || {},
+          body: route.body || '',
+        };
       }
       const json = typeof route.json === 'function' ? route.json(url, options) : route.json;
       return { ok: true, status: 200, json };
@@ -441,4 +448,87 @@ test('schedules load without touching the EV charger', async () => {
   assert.equal(charge.enabled, true);
   assert.deepEqual(charge.slots, [{ start_time: '23:00', end_time: '06:00', percent_limit: 100 }]);
   assert.ok(!http.calls.some((url) => url.includes('/ev-charger')));
+});
+
+test('a preset write that answers success:false is not reported as saved', async () => {
+  const http = cloud([
+    { match: '/presets/timed-charge', json: { data: { success: false, message: 'Inverter is offline' } } },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+  await assert.rejects(
+    () => client.savePreset('timed-charge', { enabled: true, slots: [] }),
+    /did not accept the timed-charge schedule: Inverter is offline/
+  );
+});
+
+test('a setting write that answers success:false is not reported as done', async () => {
+  const http = cloud([
+    { match: '/settings/106/write', json: { data: { success: false, message: 'Solar charging is locked' } } },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+  await assert.rejects(() => client.setSolarCharging(true), /did not accept solar charging: Solar charging is locked/);
+});
+
+test('a refused battery option names what was already written', async () => {
+  const http = cloud([
+    { match: '/settings/71/write', json: { data: { success: true } } },
+    { match: '/settings/72/write', json: { data: { success: false, message: 'Above the inverter limit' } } },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+  await assert.rejects(
+    () => client.saveBatteryOptions({ reserve: 20, chargePower: 2600 }),
+    /Battery charge power \(W\) was not written: Above the inverter limit \(already written: Battery reserve \(%\) = 20\)/
+  );
+});
+
+test('an operating range with reserve above cutoff is rejected before writing', async () => {
+  const http = cloud([{ match: '/communication-device', json: account().devices }]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+
+  await assert.rejects(
+    () => client.saveBatteryOptions({ reserve: 20, cutoff: 10 }),
+    /reserve \(20%\) is above cutoff \(10%\)/
+  );
+  assert.equal(http.calls.length, 0);
+});
+
+test('an operating range with reserve at or below cutoff is written', async () => {
+  const http = cloud([
+    { match: '/settings/71/write', json: { data: { success: true } } },
+    { match: '/settings/75/write', json: { data: { success: true } } },
+    { match: '/communication-device', json: account().devices },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+
+  const result = await client.saveBatteryOptions({ reserve: 10, cutoff: 20 });
+  assert.deepEqual(result.written, [
+    { field: 'reserve', value: 10 },
+    { field: 'cutoff', value: 20 },
+  ]);
+});
+
+test('a 429 repeats the allowance the API names and when it resets', async () => {
+  const http = cloud([
+    {
+      match: '/communication-device',
+      status: 429,
+      headers: { 'retry-after': '8736', 'x-ratelimit-limit': '48' },
+      body: JSON.stringify({
+        message:
+          "You've used today's fair usage allowance of 48 calls on your personal API keys. It resets at midnight UK time.",
+      }),
+    },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore('key-with-full-permissions'), http, log: () => {}, local: noLocal });
+
+  const reading = await client.read();
+  assert.equal(reading.ok, false);
+  assert.match(reading.error, /HTTP 429/);
+  assert.match(reading.error, /fair usage allowance of 48 calls/);
+  assert.match(reading.error, /resets in 2 hours/);
+
+  await assert.rejects(() => client.controlState('battery'), /fair usage allowance of 48 calls/);
 });
