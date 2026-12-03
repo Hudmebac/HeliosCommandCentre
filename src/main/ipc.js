@@ -365,6 +365,7 @@ function createIpcLayer(container) {
         state.ui.givenergyLocalHost = payload.givenergyLocalHost.trim().slice(0, 120);
       }
       if (schema.isPlainObject(payload.givenergyTariff)) state.ui.givenergyTariff = payload.givenergyTariff;
+      if (typeof payload.givenergyTab === 'string') state.ui.givenergyTab = payload.givenergyTab.slice(0, 20);
     }, 'ui-update').state.ui;
   }));
 

@@ -816,7 +816,7 @@ function defaultState() {
     devices: [],
     widgetTemplates: [],
     plugins: { disabled: [], userPluginHashes: {} },
-    ui: { activeDashboardId: dashboards[0].id, sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null, givenergyTariff: null },
+    ui: { activeDashboardId: dashboards[0].id, sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null, givenergyTariff: null, givenergyTab: null },
   };
 }
 

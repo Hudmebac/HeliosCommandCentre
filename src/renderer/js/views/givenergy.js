@@ -135,6 +135,14 @@ export function render(host, app) {
   const localPanel = h('div', { class: 'panel' });
   const dataPanel = h('div', { class: 'panel' });
   const controlPanel = h('div', { class: 'panel' });
+  const evPanel = h('div', { class: 'panel' });
+  const tariffHost = h('div', { class: 'stack' });
+  const tabBar = h('div', { class: 'tabs' });
+  const tabWraps = {};
+  const TABS = ['live', 'control', 'ev', 'tariff', 'cloud'];
+  const TAB_LABELS = { live: 'Live', control: 'Schedule', ev: 'EV charger', tariff: 'Tariff', cloud: 'Cloud account' };
+  let activeTab =
+    App.state.ui && TABS.includes(App.state.ui.givenergyTab) ? App.state.ui.givenergyTab : 'live';
   const SCHEDULES = [
     { id: 'timed-charge', label: 'Timed charge' },
     { id: 'timed-discharge', label: 'Timed discharge' },
@@ -787,6 +795,14 @@ export function render(host, app) {
     const today = (latest && latest.today) || {};
     const row = (label, value) =>
       h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, value));
+    const stat = (label, value, note) =>
+      h(
+        'div',
+        { class: 'stat' },
+        h('span', { class: 'stat-label' }, label),
+        h('span', { class: 'stat-value' }, value),
+        h('span', { class: 'stat-note' }, note)
+      );
     const field = (label, control) =>
       h(
         'label',
@@ -821,28 +837,46 @@ export function render(host, app) {
             'align-items': 'end',
           },
         },
-        field('From', input(slot, kind, index, 'from', { type: 'time' })),
-        field('To', input(slot, kind, index, 'to', { type: 'time' })),
-        field('p/kWh', input(slot, kind, index, 'pencePerKwh', { type: 'number', min: 0, step: 0.01 })),
-        field('kWh', input(slot, kind, index, 'kwh', { type: 'number', min: 0, step: 0.01 })),
-        h(
-          'button',
-          { class: 'ghost', title: 'Remove this slot', onclick: () => removeSlot(kind, index) },
-          '✕'
-        )
+        input(slot, kind, index, 'from', { type: 'time', title: 'From' }),
+        input(slot, kind, index, 'to', { type: 'time', title: 'To' }),
+        input(slot, kind, index, 'pencePerKwh', { type: 'number', min: 0, step: 0.01, title: 'Pence per kWh' }),
+        input(slot, kind, index, 'kwh', { type: 'number', min: 0, step: 0.01, title: 'Usage in this slot, kWh' }),
+        h('button', { class: 'ghost', title: 'Remove this slot', onclick: () => removeSlot(kind, index) }, '✕')
       );
+    const columnHead = h(
+      'div',
+      {
+        class: 'mono hint',
+        style: {
+          display: 'grid',
+          'grid-template-columns': 'repeat(4, minmax(0, 1fr)) 34px',
+          gap: '8px',
+        },
+      },
+      h('span', null, 'FROM'),
+      h('span', null, 'TO'),
+      h('span', null, 'P/KWH'),
+      h('span', null, 'KWH'),
+      h('span', null, '')
+    );
     const slots = (kind, label) => [
-      h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, `${tariff[kind].length} slot${tariff[kind].length === 1 ? '' : 's'}`)),
+      h(
+        'div',
+        { class: 'widget-actions', style: { 'justify-content': 'space-between', 'align-items': 'center' } },
+        h('h3', null, label),
+        h(
+          'span',
+          { class: 'badge' },
+          `${tariff[kind].length} slot${tariff[kind].length === 1 ? '' : 's'}`
+        )
+      ),
+      columnHead,
       ...tariff[kind].map((slot, index) => slotRow(kind, index, slot)),
       h(
         'div',
         { class: 'widget-actions' },
         h('button', { class: 'ghost', onclick: () => addSlot(kind) }, `Add ${kind} slot`),
-        h(
-          'span',
-          { class: 'hint' },
-          'Leave the times empty for all day; slots must not overlap, and one all-day slot cannot sit beside others.'
-        )
+        h('span', { class: 'hint' }, 'Empty times mean all day.')
       ),
     ];
     const result = tariffResult;
@@ -868,9 +902,7 @@ export function render(host, app) {
           { class: 'hint' },
           'Enter the import and export tariffs as time slots with a rate; the usage per slot comes from what you type, from the half-hourly flows, or from the today readings in an all-day slot. Nothing above the cloud line spends a call.'
         ),
-        h('div', { class: 'mono hint' }, 'IMPORT TARIFF'),
         ...slots('import', 'Import'),
-        h('div', { class: 'mono hint' }, 'EXPORT TARIFF'),
         ...slots('export', 'Export'),
         h('div', { class: 'mono hint' }, 'PERIOD'),
         h(
@@ -908,6 +940,15 @@ export function render(host, app) {
           ? h(
               'div',
               { class: 'stack' },
+              h(
+                'div',
+                { class: 'stats' },
+                stat('Total', `£${result.totalPounds.toFixed(2)}`, `${result.days} day${result.days === 1 ? '' : 's'}`),
+                stat('Import', `£${(result.importPence / 100).toFixed(2)}`, `${result.importedKwh} kWh`),
+                stat('Export credit', `−£${(result.exportPence / 100).toFixed(2)}`, `${result.exportedKwh} kWh`),
+                stat('Standing', `£${(result.standingPence / 100).toFixed(2)}`, `${result.days} day${result.days === 1 ? '' : 's'}`),
+                stat('Effective', `${result.effectivePencePerKwh}p`, 'per kWh imported')
+              ),
               row('Period', `${result.days} day${result.days === 1 ? '' : 's'}`),
               ...result.importLines.map((line) =>
                 row(
@@ -1430,126 +1471,207 @@ export function render(host, app) {
 
   /** The charger has no local register block, so this is the cloud path;
       the GivEnergy portal panel works on the same charger without a token. */
-  function evSection() {
-    return sectionShell('EV charger', 'ev', 'Load the charger', 5, (loaded) => {
-      const ev = (loaded && loaded.ev) || {};
-      const line = (label, value, extra) =>
-        h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, value), extra || null);
-      const field = (label, input, button) =>
-        h(
-          'div',
-          { class: 'field', style: { display: 'grid', gap: '6px', minWidth: '0' } },
-          h('span', null, label),
-          h('div', { class: 'widget-actions', style: { gap: '6px' } }, input, button)
-        );
-      const grid = (columns, ...fields) =>
-        h(
-          'div',
-          { class: 'widget-actions', style: { display: 'grid', 'grid-template-columns': `repeat(${columns}, minmax(0, 1fr))`, gap: '12px', 'align-items': 'end' } },
-          ...fields
-        );
-      const rows = [];
-      const status = ev.status || ev.error || '?';
-      rows.push(
-        h(
-          'div',
-          { class: 'kv' },
-          h('span', null, 'Status'),
-          h('span', { class: `badge ${/ready|charging|connected|idle|cable/i.test(String(status)) ? 'ok' : 'warn'}` }, status)
-        )
+  function evDetails(loaded) {
+    const ev = (loaded && loaded.ev) || {};
+    const line = (label, value, extra) =>
+      h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, value), extra || null);
+    const field = (label, input, button) =>
+      h(
+        'div',
+        { class: 'field', style: { display: 'grid', gap: '6px', minWidth: '0' } },
+        h('span', null, label),
+        h('div', { class: 'widget-actions', style: { gap: '6px' } }, input, button)
       );
-      if (ev.uuid) {
-        rows.push(line('Charger', ev.uuid));
-        if (ev.powerLimit) {
-          rows.push(
-            line(
-              'Charge power limit',
-              `${ev.powerLimit.value === null ? '?' : ev.powerLimit.value} ${ev.powerLimit.unit || 'A'} (${ev.powerLimit.min === null ? '?' : ev.powerLimit.min}–${ev.powerLimit.max === null ? '?' : ev.powerLimit.max})`
-            )
-          );
-        }
-        if (ev.sessionLimit) {
-          rows.push(
-            line(
-              'Session energy limit',
-              `${ev.sessionLimit.value === null ? '?' : ev.sessionLimit.value} ${ev.sessionLimit.unit || 'kWh'} (${ev.sessionLimit.min === null ? '?' : ev.sessionLimit.min}–${ev.sessionLimit.max === null ? '?' : ev.sessionLimit.max})`
-            )
-          );
-        }
-        if (ev.plugAndGo !== null && ev.plugAndGo !== undefined) {
-          rows.push(line('Plug and go', ev.plugAndGo ? 'on' : 'off'));
-        }
+    const grid = (columns, ...fields) =>
+      h(
+        'div',
+        {
+          class: 'widget-actions',
+          style: {
+            display: 'grid',
+            'grid-template-columns': 'repeat(' + columns + ', minmax(0, 1fr))',
+            gap: '12px',
+            'align-items': 'end',
+          },
+        },
+        ...fields
+      );
+    const rows = [];
+    const status = ev.status || ev.error || '?';
+    rows.push(
+      h(
+        'div',
+        { class: 'kv' },
+        h('span', null, 'Status'),
+        h('span', { class: 'badge ' + (/ready|charging|connected|idle|cable/i.test(String(status)) ? 'ok' : 'warn') }, status)
+      )
+    );
+    if (ev.uuid) {
+      rows.push(line('Charger', ev.uuid));
+      if (ev.powerLimit) {
+        rows.push(
+          line(
+            'Charge power limit',
+            `${ev.powerLimit.value === null ? '?' : ev.powerLimit.value} ${ev.powerLimit.unit || 'A'} (${ev.powerLimit.min === null ? '?' : ev.powerLimit.min}–${ev.powerLimit.max === null ? '?' : ev.powerLimit.max})`
+          )
+        );
       }
-      const openPortal = () => {
-        const button = document.querySelector('[data-nav="givportal"]');
-        if (button) button.click();
-      };
-      const actions = ev.uuid
-        ? [
+      if (ev.sessionLimit) {
+        rows.push(
+          line(
+            'Session energy limit',
+            `${ev.sessionLimit.value === null ? '?' : ev.sessionLimit.value} ${ev.sessionLimit.unit || 'kWh'} (${ev.sessionLimit.min === null ? '?' : ev.sessionLimit.min}–${ev.sessionLimit.max === null ? '?' : ev.sessionLimit.max})`
+          )
+        );
+      }
+      if (ev.plugAndGo !== null && ev.plugAndGo !== undefined) {
+        rows.push(line('Plug and go', ev.plugAndGo ? 'on' : 'off'));
+      }
+    }
+    const actions = ev.uuid
+      ? [
+          h(
+            'div',
+            { class: 'widget-actions' },
+            h('button', { class: 'primary', onclick: () => evRun('start-charge', {}, 'Start charging') }, 'Start charging'),
+            h('button', { class: 'ghost', onclick: () => evRun('stop-charge', {}, 'Stop charging') }, 'Stop charging'),
             h(
-              'div',
-              { class: 'widget-actions' },
-              h('button', { class: 'primary', onclick: () => evRun('start-charge', {}, 'Start charging') }, 'Start charging'),
-              h('button', { class: 'ghost', onclick: () => evRun('stop-charge', {}, 'Stop charging') }, 'Stop charging'),
+              'button',
+              {
+                class: 'ghost',
+                onclick: () =>
+                  evRun('set-plug-and-go', { enabled: ev.plugAndGo !== true }, ev.plugAndGo ? 'Turn plug and go off' : 'Turn plug and go on'),
+              },
+              ev.plugAndGo ? 'Plug and go off' : 'Plug and go on'
+            )
+          ),
+          grid(
+            2,
+            field(
+              'Charge power limit, A (6–32)',
+              h('input', {
+                type: 'number',
+                min: 6,
+                max: 32,
+                step: 1,
+                value: evPowerDraft,
+                style: { width: '84px' },
+                onchange: (event) => {
+                  evPowerDraft = event.target.value;
+                },
+              }),
               h(
                 'button',
-                { class: 'ghost', onclick: () => evRun('set-plug-and-go', { enabled: ev.plugAndGo !== true }, ev.plugAndGo ? 'Turn plug and go off' : 'Turn plug and go on') },
-                ev.plugAndGo ? 'Plug and go off' : 'Plug and go on'
+                {
+                  class: 'ghost',
+                  onclick: () => evRun('adjust-charge-power-limit', { limit: evPowerDraft }, `Set the charge power limit to ${evPowerDraft || '?'} A`),
+                },
+                'Set power limit'
               )
             ),
-            grid(
-              2,
-              field(
-                'Charge power limit, A (6–32)',
-                h('input', {
-                  type: 'number',
-                  min: 6,
-                  max: 32,
-                  step: 1,
-                  value: evPowerDraft,
-                  style: { width: '84px' },
-                  onchange: (event) => { evPowerDraft = event.target.value; },
-                }),
-                h(
-                  'button',
-                  { class: 'ghost', onclick: () => evRun('adjust-charge-power-limit', { limit: evPowerDraft }, `Set the charge power limit to ${evPowerDraft || '?'} A`) },
-                  'Set power limit'
-                )
-              ),
-              field(
-                'Session energy limit, kWh (0.1–250)',
-                h('input', {
-                  type: 'number',
-                  min: 0.1,
-                  max: 250,
-                  step: 0.1,
-                  value: evSessionDraft,
-                  style: { width: '92px' },
-                  onchange: (event) => { evSessionDraft = event.target.value; },
-                }),
-                h(
-                  'button',
-                  { class: 'ghost', onclick: () => evRun('set-session-energy-limit', { limit: evSessionDraft }, `Set the session energy limit to ${evSessionDraft || '?'} kWh`) },
-                  'Set session limit'
-                )
+            field(
+              'Session energy limit, kWh (0.1–250)',
+              h('input', {
+                type: 'number',
+                min: 0.1,
+                max: 250,
+                step: 0.1,
+                value: evSessionDraft,
+                style: { width: '92px' },
+                onchange: (event) => {
+                  evSessionDraft = event.target.value;
+                },
+              }),
+              h(
+                'button',
+                {
+                  class: 'ghost',
+                  onclick: () => evRun('set-session-energy-limit', { limit: evSessionDraft }, `Set the session energy limit to ${evSessionDraft || '?'} kWh`),
+                },
+                'Set session limit'
               )
-            ),
-            h(
-              'div',
-              { class: 'hint' },
-              'Every command here goes through api.givenergy.cloud and spends the token’s calls. The GivEnergy portal panel changes the same charger with no token limit.'
-            ),
-            h('div', { class: 'widget-actions' }, h('button', { class: 'ghost', onclick: openPortal }, 'Open the GivEnergy portal panel'))
-          ]
-        : [
-            h(
-              'div',
-              { class: 'hint' },
-              'Load the charger to see its status and commands; the GivEnergy portal panel works on the same charger without a token.'
-            ),
-          ];
-      return [...rows, ...actions];
-    });
+            )
+          ),
+        ]
+      : [
+          h(
+            'div',
+            { class: 'hint' },
+            'Load the charger to see its status and commands; the GivEnergy portal panel works on the same charger without a token.'
+          ),
+        ];
+    return [...rows, ...actions];
+  }
+
+  function evControls() {
+    const loaded = controlSections.ev;
+    const allowance = (App.state.ui && App.state.ui.givenergyAllowance) || null;
+    const spent = Boolean(allowance && allowance.blocked) && !loaded;
+    const openPortal = h(
+      'button',
+      {
+        class: 'ghost',
+        onclick: () => {
+          const button = document.querySelector('[data-nav="givportal"]');
+          if (button) button.click();
+        },
+      },
+      'Open the GivEnergy portal panel'
+    );
+    const load = h(
+      'button',
+      { class: 'ghost', onclick: () => loadSection('ev') },
+      loaded ? 'Reload from the cloud' : 'Load the charger'
+    );
+    if (spent) {
+      return [
+        h(
+          'div',
+          { class: 'hint' },
+          `The token’s 48-call allowance is spent until ${allowance.resetsAt || 'midnight UK time'}, so the charger was not loaded. The GivEnergy portal panel changes it with your portal sign-in.`
+        ),
+        h('div', { class: 'widget-actions' }, openPortal),
+      ];
+    }
+    if (!loaded) {
+      return [
+        h(
+          'div',
+          { class: 'hint' },
+          'Load it to read the charger: 5 of the token’s 48 calls a day, kept for two minutes.'
+        ),
+        controlErrors.ev ? h('div', { class: 'hint' }, controlErrors.ev) : null,
+        h('div', { class: 'widget-actions' }, load, openPortal),
+      ].filter(Boolean);
+    }
+    return [
+      h('div', { class: 'hint' }, `Read ${timeAgo(loaded.fetchedAt)}${loaded.cached ? ' (cached)' : ''}`),
+      ...evDetails(loaded),
+      h('div', { class: 'widget-actions' }, load),
+    ];
+  }
+
+  function drawEvPanel() {
+    clear(evPanel);
+    const loaded = controlSections.ev;
+    evPanel.append(
+      h(
+        'div',
+        { class: 'panel-head' },
+        h('h2', null, 'EV charger'),
+        h('span', { class: 'badge ' + (loaded ? 'ok' : 'warn') }, loaded ? 'loaded' : 'not loaded')
+      ),
+      h(
+        'div',
+        { class: 'panel-body stack' },
+        ...evControls(),
+        h(
+          'div',
+          { class: 'hint' },
+          'The charger has no local register block in this app, so it stays on the token: every command is confirmed first, and each write spends the token’s calls. The GivEnergy portal panel changes the same charger with your portal sign-in.'
+        )
+      )
+    );
   }
 
   function drawControlPanel(message) {
@@ -1562,7 +1684,7 @@ export function render(host, app) {
         'div',
         { class: 'hint' },
         message ||
-          'System mode: timed charge, timed discharge, timed export and the battery options. The Local inverter panel above reads them and writes slot 1, the reserve and the cutoff for free, and the GivEnergy portal panel changes them with your portal sign-in; only loading or saving them here goes through api.givenergy.cloud and its 48 calls a day.'
+          'The timed charge and discharge slots, the timed export and the battery options. The Local control panel reads the same registers and writes slot 1, the reserve and the cutoff for free, and the GivEnergy portal panel changes them with your portal sign-in; only loading or saving them here goes through api.givenergy.cloud and its 48 calls a day.'
       )
     );
     if (!configured) {
@@ -1574,17 +1696,47 @@ export function render(host, app) {
         )
       );
     } else {
-      body.append(schedulesSection(), batterySection(), evSection());
+      body.append(schedulesSection(), batterySection());
     }
     controlPanel.append(
       h(
         'div',
         { class: 'panel-head' },
-        h('h2', null, 'System mode and control'),
+        h('h2', null, 'Timed charge, discharge and battery'),
         h('span', { class: 'badge warn' }, configured ? 'cloud token' : 'needs token')
       ),
       body
     );
+  }
+
+  function applyTab() {
+    clear(tabBar);
+    const counts = {
+      tariff: `${tariff.import.length}·${tariff.export.length}`,
+      cloud: keyState && keyState.configured ? 'key' : '',
+      ev: controlSections.ev ? 'loaded' : '',
+    };
+    for (const tab of TABS) {
+      const count = counts[tab];
+      tabBar.append(
+        h(
+          'button',
+          { class: tab === activeTab ? 'active' : '', onclick: () => switchTab(tab) },
+          TAB_LABELS[tab],
+          count ? h('span', { class: 'count' }, count) : null
+        )
+      );
+    }
+    for (const tab of TABS) {
+      if (tabWraps[tab]) tabWraps[tab].style.display = tab === activeTab ? '' : 'none';
+    }
+  }
+
+  function switchTab(tab) {
+    if (!TABS.includes(tab) || tab === activeTab) return;
+    activeTab = tab;
+    applyTab();
+    api.ui.update({ givenergyTab: tab }).catch(() => {});
   }
 
   function draw() {
@@ -1592,8 +1744,12 @@ export function render(host, app) {
     drawLocalPanel();
     drawDataPanel();
     drawControlPanel();
-    /* The view opens at the top, where the local panel is: once, after the
-       first paint, so a later refresh does not move the page under anyone. */
+    drawEvPanel();
+    clear(tariffHost);
+    tariffHost.append(tariffPanel());
+    applyTab();
+    /* The view opens at the top, where the tabs are: once, after the first
+       paint, so a later refresh does not move the page under anyone. */
     if (!opened) {
       opened = true;
       requestAnimationFrame(() => {
@@ -1603,6 +1759,25 @@ export function render(host, app) {
     }
   }
 
+  tabWraps.live = h('div', { class: 'stack' }, localPanel, dataPanel);
+  tabWraps.control = h('div', { class: 'stack' }, controlPanel);
+  tabWraps.ev = h('div', { class: 'stack' }, evPanel);
+  tabWraps.tariff = h('div', { class: 'stack' }, tariffHost);
+  tabWraps.cloud = h(
+    'div',
+    { class: 'stack' },
+    h(
+      'div',
+      { class: 'stack', style: { 'padding-bottom': '0' } },
+      h('h2', null, 'Cloud account'),
+      h(
+        'div',
+        { class: 'hint' },
+        'Nothing here is needed for the LAN: the token is only used when the inverter cannot be reached over the LAN, for the EV charger, and for the cloud writes.'
+      )
+    ),
+    keyPanel
+  );
   host.replaceChildren(
     h(
       'div',
@@ -1614,35 +1789,19 @@ export function render(host, app) {
         h(
           'div',
           { class: 'page-sub' },
-          'Reads the inverter over the LAN and writes slot 1, the reserve and the cutoff for free — the cloud and token parts are below, and nothing above them needs a token'
+          'Live over the LAN, the timed slots and the battery options, the EV charger, the tariff cost and the cloud account — nothing that needs a token sits above the cloud line'
         )
       ),
       h('div', { class: 'widget-actions' }, statusHint, refreshButton)
     ),
-    localPanel,
-    tariffPanel(),
-    dataPanel,
-    h(
-      'div',
-      {
-        class: 'stack',
-        style: {
-          'border-top': '2px solid rgba(148,163,184,0.25)',
-          'padding-top': '12px',
-          'margin-top': '4px',
-        },
-      },
-      h('h2', null, 'Cloud (token)'),
-      h(
-        'div',
-        { class: 'hint' },
-        'Everything below sends requests to api.givenergy.cloud and spends the token’s 48 calls a day. Everything above it — the register rows, the schedule and battery values and the LAN writes — works on the inverter and spends none.'
-      )
-    ),
-    keyPanel,
-    controlPanel
+    tabBar,
+    tabWraps.live,
+    tabWraps.control,
+    tabWraps.ev,
+    tabWraps.tariff,
+    tabWraps.cloud
   );
-
+  applyTab();
   draw();
   /* One connection at a time: the dongle answers a single request, so the
      free register rows are read after the live reading, not beside it. */
