@@ -99,6 +99,9 @@ function createGivEnergyClient(options) {
     }
   };
   let deviceCache = { key: '', at: 0, serial: '', capacityKWh: null, dongle: null, model: null };
+  /* The last 429 says when the daily allowance comes back, so a publish
+     refuses before it spends another call. */
+  let allowance = { until: 0, retryAfterSeconds: 0 };
   /* A blank address means "scan the network". Do not sweep the whole /24 on
      every refresh when nothing answered. */
   let discoveryPauseUntil = 0;
@@ -220,6 +223,7 @@ function createGivEnergyClient(options) {
       },
       timeoutMs: REQUEST_TIMEOUT_MS,
     });
+    noteAllowance(response);
     /* Headers and body go back with the reply: the 429 body says exactly
        which allowance ran out, and retry-after says when it resets. */
     return {
@@ -348,6 +352,19 @@ function createGivEnergyClient(options) {
   };
 
   /** POST as the cloud's settings API expects: JSON in, JSON out. */
+  /** A 429 sets when the daily allowance comes back; a success clears it. */
+  function noteAllowance(response) {
+    if (response.status === 429) {
+      const seconds = Number(response.headers && response.headers['retry-after']);
+      allowance = {
+        until: Number.isFinite(seconds) && seconds > 0 ? Date.now() + seconds * 1000 : Date.now() + 15 * 60 * 1000,
+        retryAfterSeconds: Number.isFinite(seconds) ? seconds : 0,
+      };
+    } else if (response.ok) {
+      allowance = { until: 0, retryAfterSeconds: 0 };
+    }
+  }
+
   function post(key, pathname, body) {
     const url = `${API_BASE}${pathname}`;
     return http
@@ -361,7 +378,9 @@ function createGivEnergyClient(options) {
         body: JSON.stringify(body || {}),
         timeoutMs: REQUEST_TIMEOUT_MS,
       })
-      .then((response) => ({
+      .then((response) => {
+        noteAllowance(response);
+        return {
         url,
         ok: Boolean(response.ok),
         status: response.status,
@@ -369,7 +388,8 @@ function createGivEnergyClient(options) {
         body: response.body || '',
         json: response.json,
         error: response.error,
-      }));
+        };
+      });
   }
 
   /** A 200 can still carry {"success": false}: that is a refusal, and a
@@ -703,6 +723,7 @@ function createGivEnergyClient(options) {
         verifiedAt: typeof record.verifiedAt === 'string' ? record.verifiedAt : '',
         inverter: typeof record.inverter === 'string' ? record.inverter : '',
         address: typeof record.address === 'string' ? record.address : '',
+        matchedBy: typeof record.matchedBy === 'string' ? record.matchedBy : '',
         slot1: record.slot1 && typeof record.slot1 === 'object' ? record.slot1 : null,
         reserve: number(record.reserve),
         cutoff: number(record.cutoff),
@@ -762,17 +783,46 @@ function createGivEnergyClient(options) {
   }
 
   /** Verify the map on this inverter before any write is allowed. */
+  /** Verify the map on this inverter before any write is allowed. The portal's
+      own Timed Charge is the truth, because it is what the user sees there and
+      it may have changed since 23:00 → 06:00; when the portal cannot be read,
+      the known charge is used instead. */
   async function verifyLocalControl() {
     const state = await localControl();
     const slot = state.control.chargeSlot1;
-    if (!state.knownMatch) {
+    let portal = null;
+    let portalError = '';
+    try {
+      const schedules = await controlState('schedules');
+      const timed = (schedules.presets || []).find(
+        (preset) => preset.presetId === 'timed-charge' && !preset.error
+      );
+      const first = timed && Array.isArray(timed.slots) ? timed.slots[0] : null;
+      if (first) {
+        portal = {
+          start: first.start_time,
+          end: first.end_time,
+          targetSoc: first.percent_limit,
+          enabled: timed.enabled,
+        };
+      }
+    } catch (error) {
+      portalError = error.message;
+    }
+    const portalMatch = Boolean(portal && portal.start === slot.start && portal.end === slot.end);
+    const knownMatch = slot.start === KNOWN_CHARGE_SLOT.start && slot.end === KNOWN_CHARGE_SLOT.end;
+    if (!portalMatch && !knownMatch) {
       writeLocalControlRecord({ verified: false, enabled: false });
+      const against = portal
+        ? `the portal reads ${portal.start} → ${portal.end}`
+        : `the portal could not be read (${portalError || 'no schedule'}), and the known Timed Charge is ${KNOWN_CHARGE_SLOT.start} → ${KNOWN_CHARGE_SLOT.end}`;
       throw new Error(
-        `Local registers do not match this account yet: slot 1 reads ${slot.start || '?'} → ${slot.end || '?'}, not the known Timed Charge ${KNOWN_CHARGE_SLOT.start} → ${KNOWN_CHARGE_SLOT.end}. Nothing will be written locally.`
+        `Nothing will be written locally: slot 1 reads ${slot.start || '?'} → ${slot.end || '?'}, but ${against}.`
       );
     }
     const record = writeLocalControlRecord({
       verified: true,
+      matchedBy: portalMatch ? 'portal' : 'known',
       verifiedAt: state.fetchedAt,
       inverter: state.inverter,
       address: state.address,
@@ -780,13 +830,43 @@ function createGivEnergyClient(options) {
       reserve: state.control.batteryReserve,
       cutoff: state.control.batteryCutoff,
     });
-    log(`givenergy: local control verified on ${state.inverter} (slot 1 ${slot.start} → ${slot.end})`);
-    return Object.assign({}, state, { record });
+    log(`givenergy: local control verified on ${state.inverter} (slot 1 ${slot.start} → ${slot.end}, matching ${portalMatch ? 'the portal' : 'the known charge'})`);
+    return Object.assign({}, state, { record, matchedBy: record.matchedBy });
+  }
+
+  /** Finish the verification by hand: the values on screen are the portal's
+      own Timed Charge, confirmed by the person using the app. This spends no
+      call, which is the point when the allowance is gone. */
+  async function confirmLocalControl() {
+    const state = await localControl();
+    const slot = state.control.chargeSlot1;
+    const record = writeLocalControlRecord({
+      verified: true,
+      matchedBy: 'you',
+      verifiedAt: state.fetchedAt,
+      inverter: state.inverter,
+      address: state.address,
+      slot1: { start: slot.start, end: slot.end },
+      reserve: state.control.batteryReserve,
+      cutoff: state.control.batteryCutoff,
+    });
+    log(`givenergy: local control verified by hand on ${state.inverter} (slot 1 ${slot.start} → ${slot.end})`);
+    return Object.assign({}, state, { record, matchedBy: 'you' });
   }
 
   async function enableLocalControl(enabled) {
     if (enabled) {
-      /* Enabling always re-reads: a stale verification is not a verification. */
+      /* A verification from the last ten minutes is used as it stands: that is
+         the point of checking by hand when the allowance is gone. Older than
+         that, enabling re-reads, because a stale verification is not one. */
+      const record = readLocalControlRecord();
+      const checkedAt = record ? Date.parse(record.verifiedAt) : NaN;
+      const fresh = Boolean(record) && record.verified && Number.isFinite(checkedAt) && Date.now() - checkedAt < 10 * 60 * 1000;
+      if (fresh) {
+        writeLocalControlRecord({ enabled: true });
+        log('givenergy: local control enabled on the existing verification');
+        return { ok: true, enabled: true, verified: true };
+      }
       const verified = await verifyLocalControl();
       writeLocalControlRecord({ enabled: true, verifiedAt: verified.fetchedAt });
       log('givenergy: local control enabled');
@@ -885,6 +965,13 @@ function createGivEnergyClient(options) {
       make. Every value is checked before the first write, and each write
       counts against the token's 48 calls a day. */
   async function publishSettings(values) {
+    /* Refuse before the first request when the allowance is spent: an
+       attempted call is still a call, and it cannot succeed anyway. */
+    if (allowance.until > Date.now()) {
+      throw new Error(
+        `The token’s 48-call allowance is spent until ${resetLabel(allowance.until)}, so nothing was sent. Write slot 1 on the inverter over the LAN, or change it in the GivEnergy portal panel.`
+      );
+    }
     const start = String((values && values.start) || '').trim();
     const end = String((values && values.end) || '').trim();
     if (!SLOT_TIME.test(start) || !SLOT_TIME.test(end)) {
@@ -923,7 +1010,21 @@ function createGivEnergyClient(options) {
   function publishCost() {
     const key = apiKey();
     const cached = Boolean(key) && deviceCache.key === key && Date.now() - deviceCache.at < DEVICE_CACHE_MS;
-    return (cached ? 0 : 1) + 3;
+    const blocked = allowance.until > Date.now();
+    return {
+      calls: (cached ? 0 : 1) + 3,
+      blocked,
+      resetsAt: blocked ? resetLabel(allowance.until) : '',
+    };
+  }
+
+  /** The reset as a person reads it: a time today, or the date too. */
+  function resetLabel(until) {
+    const at = new Date(until);
+    const time = at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    return at.toDateString() === new Date().toDateString()
+      ? time
+      : `${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} at ${time}`;
   }
 
   async function read() {
@@ -1157,6 +1258,7 @@ function createGivEnergyClient(options) {
     saveBatteryOptions,
     localControl,
     verifyLocalControl,
+    confirmLocalControl,
     enableLocalControl,
     localSaveCharge,
     localSaveBattery,

@@ -51,6 +51,7 @@ export function render(host, app) {
   let localControlBusy = false;
   let localControlError = '';
   let localChargeDraft = { start: '', end: '', enabled: false, targetSoc: '' };
+  let publishInfo = null;
   let localBatteryDraft = { reserve: '', cutoff: '' };
   let disposed = false;
 
@@ -388,6 +389,7 @@ export function render(host, app) {
     drawLocalPanel();
     try {
       localControlValues = await api.givenergy.localState();
+      publishInfo = await api.givenergy.publishCost().catch(() => publishInfo);
       seedLocalDrafts(localControlValues);
       if (!localControlValues.knownMatch) {
         const slot = localControlValues.control.chargeSlot1;
@@ -417,10 +419,33 @@ export function render(host, app) {
       localControlValues = verified;
       localControlError = '';
       seedLocalDrafts(verified);
-      toast(`Verified on ${verified.inverter}: slot 1 reads ${verified.control.chargeSlot1.start} → ${verified.control.chargeSlot1.end}`, 'ok');
+      toast(`Verified: slot 1 reads ${verified.control.chargeSlot1.start} → ${verified.control.chargeSlot1.end}, matching ${verified.matchedBy === 'portal' ? 'the portal' : 'the known Timed Charge'}`, 'ok');
       await refresh(false);
     } catch (error) {
       localControlError = error.message;
+      toast(error.message, 'error');
+    } finally {
+      if (!disposed) drawLocalPanel();
+    }
+  }
+
+  async function confirmLocalControl() {
+    const control = localControlValues && localControlValues.control;
+    const slot = control && control.chargeSlot1;
+    if (!slot) {
+      toast('Read the registers first', 'error');
+      return;
+    }
+    const confirmed = await confirmDialog(
+      `Confirm that the portal’s own Timed Charge reads slot 1 ${slot.start || '?'} → ${slot.end || '?'}, the same values shown here? This records the verification without spending a call.`
+    );
+    if (!confirmed) return;
+    try {
+      const verified = await api.givenergy.localConfirm();
+      localControlValues = verified;
+      toast(`Verified by hand: slot 1 reads ${slot.start} → ${slot.end}`, 'ok');
+      await refresh(false);
+    } catch (error) {
       toast(error.message, 'error');
     } finally {
       if (!disposed) drawLocalPanel();
@@ -481,14 +506,21 @@ export function render(host, app) {
   }
 
   async function publishToPortal() {
-    let cost = 4;
+    let info = { calls: 4, blocked: false, resetsAt: '' };
     try {
-      cost = await api.givenergy.publishCost();
+      info = await api.givenergy.publishCost();
     } catch {
       /* Keep the confirmation honest even if the count cannot be read. */
     }
+    if (info.blocked) {
+      toast(
+        `The token’s allowance is spent until ${info.resetsAt || 'midnight UK time'}, so nothing was sent. Write slot 1 over the LAN instead.`,
+        'error'
+      );
+      return;
+    }
     const confirmed = await confirmDialog(
-      `Publish to the GivEnergy portal: slot 1 ${localChargeDraft.start || '?'} → ${localChargeDraft.end || '?'} (${localChargeDraft.enabled ? 'enabled' : 'disabled'}, target ${localChargeDraft.targetSoc || '?'}%), reserve ${localBatteryDraft.reserve || '?'}%, cutoff ${localBatteryDraft.cutoff || '?'}%? This writes through the cloud and spends ${cost} of the token’s 48 calls a day.`
+      `Publish to the GivEnergy portal: slot 1 ${localChargeDraft.start || '?'} → ${localChargeDraft.end || '?'} (${localChargeDraft.enabled ? 'enabled' : 'disabled'}, target ${localChargeDraft.targetSoc || '?'}%), reserve ${localBatteryDraft.reserve || '?'}%, cutoff ${localBatteryDraft.cutoff || '?'}%? This writes through the cloud and spends ${info.calls} of the token’s 48 calls a day.`
     );
     if (!confirmed) return;
     try {
@@ -501,10 +533,44 @@ export function render(host, app) {
         cutoff: localBatteryDraft.cutoff,
       });
       toast(`Published to the portal: ${result.written.join(', ')}`, 'ok');
+      publishInfo = null;
       await refresh(false);
     } catch (error) {
       toast(error.message, 'error');
     }
+  }
+
+  /** Publishing is the cloud path: it is deliberately apart from the local
+      editor, because it spends the token's calls and the LAN write does not. */
+  function publishBlock() {
+    if (!localControlValues) return null;
+    const info = publishInfo || { calls: 4, blocked: false, resetsAt: '' };
+    const openPortal = () => {
+      const button = document.querySelector('[data-nav="givportal"]');
+      if (button) button.click();
+    };
+    return h(
+      'section',
+      { class: 'stack', style: { 'border-top': '1px solid rgba(148,163,184,0.18)', 'padding-top': '12px' } },
+      h('h3', null, 'Publish to the GivEnergy portal (API token)'),
+      h(
+        'div',
+        { class: 'hint' },
+        info.blocked
+          ? `The token’s 48-call allowance is spent until ${info.resetsAt || 'midnight UK time'}: nothing can be published until then. Write slot 1 over the LAN instead, or change it in the GivEnergy portal panel.`
+          : `Separate from the LAN write above: this sends slot 1, the reserve and the cutoff through api.givenergy.cloud, as the portal’s own pages do — one account lookup for all three writes, ${info.calls} of the token’s 48 calls a day.`
+      ),
+      h(
+        'div',
+        { class: 'widget-actions' },
+        h(
+          'button',
+          { class: info.blocked ? 'ghost' : 'primary', onclick: () => publishToPortal() },
+          info.blocked ? 'Publish when the allowance resets' : 'Publish to the portal'
+        ),
+        h('button', { class: 'ghost', onclick: openPortal }, 'Open the GivEnergy portal panel')
+      )
+    );
   }
 
   function localControlBlock() {
@@ -518,7 +584,7 @@ export function render(host, app) {
     if (control) {
       const slot1 = control.chargeSlot1;
       const line = (label, value, extra) => h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, value), extra || null);
-      rows.push(line('Timed charge slot 1', `${slot1.start || '?'} → ${slot1.end || '?'}`, h('span', { class: `badge ${values.knownMatch ? 'ok' : 'warn'}` }, values.knownMatch ? 'known 23:00 → 06:00' : 'does not match')));
+      rows.push(line('Timed charge slot 1', `${slot1.start || '?'} → ${slot1.end || '?'}`, h('span', { class: 'hint' }, 'Verify compares this with the portal')));
       rows.push(line('Charge slot 2 (read-only)', `${control.chargeSlot2.start || '?'} → ${control.chargeSlot2.end || '?'}`));
       rows.push(line('Discharge slot 1 (read-only)', `${control.dischargeSlot1.start || '?'} → ${control.dischargeSlot1.end || '?'}`));
       rows.push(line('Charge / discharge enable', `${control.enableCharge ? 'on' : 'off'} / ${control.enableDischarge ? 'on' : 'off'}`));
@@ -536,7 +602,7 @@ export function render(host, app) {
             h('input', { type: 'time', value: localChargeDraft.end, style: { width: '110px' }, onchange: (event) => { localChargeDraft.end = event.target.value; } }),
             h('label', { class: 'hint' }, h('input', { type: 'checkbox', checked: localChargeDraft.enabled === true, onchange: (event) => { localChargeDraft.enabled = event.target.checked; } }), ' enabled'),
             h('input', { type: 'number', min: 4, max: 100, step: 1, value: localChargeDraft.targetSoc, placeholder: 'target %', style: { width: '92px' }, onchange: (event) => { localChargeDraft.targetSoc = event.target.value; } }),
-            h('button', { class: 'primary', onclick: () => saveLocalCharge() }, 'Save slot 1')
+            h('button', { class: 'primary', onclick: () => saveLocalCharge() }, 'Write slot 1 over the LAN (no token)')
           ),
           h('h3', null, 'Battery options'),
           h(
@@ -550,23 +616,7 @@ export function render(host, app) {
           ),
         ]
       : [];
-    /* The same values can go to the portal itself, which is the cloud path:
-       the portal's own pages use exactly these writes. */
-    const publish = control
-      ? [
-          h('h3', null, 'Publish to the GivEnergy portal'),
-          h(
-            'div',
-            { class: 'hint' },
-            'Writes slot 1, the reserve and the cutoff through the cloud, as the portal’s own pages do: one account lookup for all three writes. The confirmation quotes the exact number of the token’s 48 calls a day.'
-          ),
-          h(
-            'div',
-            { class: 'widget-actions' },
-            h('button', { class: 'primary', onclick: () => publishToPortal() }, 'Publish to the portal')
-          ),
-        ]
-      : [];
+    const publish = [];
     return h(
       'section',
       { class: 'stack', style: { 'border-top': '1px solid rgba(148,163,184,0.18)', 'padding-top': '12px' } },
@@ -579,13 +629,14 @@ export function render(host, app) {
       h(
         'div',
         { class: 'hint' },
-        'Writes go to the dongle holding registers over the LAN, so they cost none of the token’s 48 calls a day. Nothing is written until slot 1 reads the known Timed Charge 23:00 → 06:00.'
+                  'Writes go to the dongle holding registers over the LAN, so they cost none of the token’s 48 calls a day. Nothing is written until slot 1 is verified against the portal’s own Timed Charge.'
       ),
       h(
         'div',
         { class: 'widget-actions' },
         h('button', { class: 'ghost', onclick: () => readLocalControl(true) }, localControlBusy ? 'Reading…' : 'Read registers'),
-        h('button', { class: 'ghost', onclick: () => verifyLocalControl() }, 'Verify'),
+        h('button', { class: 'ghost', onclick: () => verifyLocalControl() }, 'Verify against the portal'),
+        h('button', { class: 'ghost', onclick: () => confirmLocalControl() }, 'I checked it in the portal'),
         h('button', { class: enabled ? 'danger' : 'primary', onclick: () => toggleLocalControl(!enabled) }, enabled ? 'Disable local control' : 'Enable local control')
       ),
       localControlError ? h('div', { class: 'widget-error' }, localControlError) : null,
@@ -630,7 +681,8 @@ export function render(host, app) {
               ? `Will try ${host} first, then the cloud.`
               : 'No address set yet: Helios scans this network, then falls back to the cloud.'
         ),
-        localControlBlock()
+        localControlBlock(),
+        publishBlock()
       )
     );
   }

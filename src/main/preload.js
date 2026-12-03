@@ -144,6 +144,7 @@ contextBridge.exposeInMainWorld('helios', {
     evCommand: (command, data) => call('helios:givenergy:ev:command', { command, data }),
     localState: () => call('helios:givenergy:local:state'),
     localVerify: () => call('helios:givenergy:local:verify'),
+    localConfirm: () => call('helios:givenergy:local:confirm'),
     localEnable: (enabled) => call('helios:givenergy:local:enable', { enabled }),
     localSaveCharge: (values) => call('helios:givenergy:local:charge', { values }),
     localSaveBattery: (values) => call('helios:givenergy:local:battery', { values }),
