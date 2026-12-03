@@ -1028,29 +1028,46 @@ export function render(host, app) {
 
   function sectionShell(title, section, loadLabel, cost, content) {
     const loaded = controlSections[section];
+    const allowance = (App.state.ui && App.state.ui.givenergyAllowance) || null;
+    const spent = Boolean(allowance && allowance.blocked) && !loaded;
+    const openPortal = h(
+      'button',
+      {
+        class: 'ghost',
+        onclick: () => {
+          const button = document.querySelector('[data-nav="givportal"]');
+          if (button) button.click();
+        },
+      },
+      'Open the GivEnergy portal panel'
+    );
     const load = h(
       'button',
       { class: 'ghost', onclick: () => loadSection(section) },
       loaded ? 'Reload from the cloud' : loadLabel
     );
     const stack = h('div', { class: 'stack' });
-    if (!loaded) {
+    if (spent) {
+      /* No Load button at all: a spent allowance cannot load anything, and an
+         attempted call is still a call. */
+      stack.append(
+        h(
+          'div',
+          { class: 'hint' },
+          `The token’s 48-call allowance is spent until ${allowance.resetsAt || 'midnight UK time'}, so this was not loaded. The local inverter above reads the same values for free, and the GivEnergy portal panel changes them with your portal sign-in.`
+        ),
+        h('div', { class: 'widget-actions' }, openPortal)
+      );
+    } else if (!loaded) {
       /* append(null) would render the text "null", so filter first. */
       stack.append(
         ...[
           h(
             'div',
             { class: 'hint' },
-            `Load it to read the current values: about ${cost} of the token's 48 calls a day.`
+            `Load it to read the current values: ${cost} of the token’s 48 calls a day, then it is kept for two minutes.`
           ),
           controlErrors[section] ? h('div', { class: 'widget-error' }, controlErrors[section]) : null,
-          controlErrors[section] && controlErrors[section].includes('HTTP 429')
-            ? h(
-                'div',
-                { class: 'hint' },
-                'The GivEnergy portal in the sidebar changes the same settings with your portal sign-in, and no token limit applies to it.'
-              )
-            : null,
           load,
         ].filter(Boolean)
       );
@@ -1093,7 +1110,7 @@ export function render(host, app) {
   }
 
   function schedulesSection() {
-    return sectionShell('Timed charge, discharge and export', 'schedules', 'Load schedules', 4, () => [
+    return sectionShell('Timed charge, discharge and export', 'schedules', 'Load schedules', 5, () => [
       solarBlock(),
       ...SCHEDULES.map((schedule) =>
         h('section', { class: 'stack' }, h('h3', null, schedule.label), scheduleBlock(schedule))
@@ -1102,7 +1119,7 @@ export function render(host, app) {
   }
 
   function batterySection() {
-    return sectionShell('Battery options', 'battery', 'Load battery options', 4, (loaded) => [
+    return sectionShell('Battery options', 'battery', 'Load battery options', 5, (loaded) => [
       h(
         'div',
         { class: 'hint' },
@@ -1145,7 +1162,7 @@ export function render(host, app) {
         'div',
         { class: 'hint' },
         message ||
-          'System mode: timed charge, timed discharge, timed export and the battery options. Writes go through api.givenergy.cloud, whose personal tokens allow 48 calls a day; the readings above stay on the local inverter.'
+          'System mode: timed charge, timed discharge, timed export and the battery options. The Local inverter panel above reads them and writes slot 1, the reserve and the cutoff for free, and the GivEnergy portal panel changes them with your portal sign-in; only loading or saving them here goes through api.givenergy.cloud and its 48 calls a day.'
       )
     );
     if (!configured) {
@@ -1164,7 +1181,7 @@ export function render(host, app) {
         'div',
         { class: 'panel-head' },
         h('h2', null, 'System mode and control'),
-        h('span', { class: 'badge warn' }, configured ? 'cloud only' : 'needs token')
+        h('span', { class: 'badge warn' }, configured ? 'cloud token' : 'needs token')
       ),
       body
     );

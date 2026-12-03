@@ -823,11 +823,13 @@ test('a spent allowance refuses a publish before it spends a call', async () => 
     },
     { match: '/communication-device', json: account().devices },
   ]);
+  const { state, store } = localState();
   const client = createGivEnergyClient({
     secrets: secretStore('key-with-full-permissions'),
     http,
     log: () => {},
     local: noLocal,
+    store,
   });
 
   await assert.rejects(
@@ -847,5 +849,14 @@ test('a spent allowance refuses a publish before it spends a call', async () => 
     () => client.publishSettings({ start: '23:00', end: '05:50', enabled: true, targetSoc: 100, reserve: 10, cutoff: 20 }),
     /nothing was sent/
   );
+  assert.equal(http.calls.length, before);
+
+  // The window shows it without an attempt, and it survives a restart.
+  assert.equal(state.ui.givenergyAllowance.blocked, true);
+  assert.equal(state.ui.givenergyAllowance.until > Date.now(), true);
+
+  // The cloud sections refuse the same way: no attempt, no call.
+  await assert.rejects(() => client.controlState('schedules'), /was not attempted/);
+  await assert.rejects(() => client.saveBatteryOptions({ reserve: 10 }), /was not attempted|not enabled|Unknown battery/);
   assert.equal(http.calls.length, before);
 });

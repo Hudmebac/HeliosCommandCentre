@@ -101,7 +101,24 @@ function createGivEnergyClient(options) {
   let deviceCache = { key: '', at: 0, serial: '', capacityKWh: null, dongle: null, model: null };
   /* The last 429 says when the daily allowance comes back, so a publish
      refuses before it spends another call. */
-  let allowance = { until: 0, retryAfterSeconds: 0 };
+  let allowance = { until: 0, retryAfterSeconds: 0, message: '' };
+  /* A spent allowance survives a restart: the window must not attempt a load
+     it already knows cannot succeed today. */
+  if (store) {
+    try {
+      const saved = (store.get().ui || {}).givenergyAllowance;
+      const until = saved ? Number(saved.until) : 0;
+      if (Number.isFinite(until) && until > Date.now()) {
+        allowance = {
+          until,
+          retryAfterSeconds: 0,
+          message: typeof saved.message === 'string' && saved.message ? saved.message : 'GivEnergy rate-limited this key (HTTP 429) earlier today.',
+        };
+      }
+    } catch {
+      /* an unreadable record just means nothing is known yet */
+    }
+  }
   /* A blank address means "scan the network". Do not sweep the whole /24 on
      every refresh when nothing answered. */
   let discoveryPauseUntil = 0;
@@ -352,17 +369,43 @@ function createGivEnergyClient(options) {
   };
 
   /** POST as the cloud's settings API expects: JSON in, JSON out. */
-  /** A 429 sets when the daily allowance comes back; a success clears it. */
+  /** A 429 sets when the daily allowance comes back; a success clears it.
+      The window reads this before it draws, so a spent allowance is shown
+      without another attempt being made. */
   function noteAllowance(response) {
     if (response.status === 429) {
       const seconds = Number(response.headers && response.headers['retry-after']);
       allowance = {
         until: Number.isFinite(seconds) && seconds > 0 ? Date.now() + seconds * 1000 : Date.now() + 15 * 60 * 1000,
         retryAfterSeconds: Number.isFinite(seconds) ? seconds : 0,
+        message: rateLimitMessage(response),
       };
     } else if (response.ok) {
-      allowance = { until: 0, retryAfterSeconds: 0 };
+      allowance = { until: 0, retryAfterSeconds: 0, message: '' };
     }
+    if (!store) return;
+    const blocked = allowance.until > Date.now();
+    try {
+      store.update((state) => {
+        state.ui.givenergyAllowance = {
+          blocked,
+          resetsAt: blocked ? resetLabel(allowance.until) : '',
+          until: blocked ? allowance.until : 0,
+          message: blocked ? allowance.message : '',
+        };
+      }, { reason: 'givenergy-allowance', snapshot: false });
+    } catch (error) {
+      log(`givenergy: could not record the allowance state (${error.message})`);
+    }
+  }
+
+  /** A spent allowance refuses a cloud read before it spends an attempt:
+      an attempted call is still a call, and it cannot succeed anyway. */
+  function requireAllowance(what) {
+    if (allowance.until <= Date.now()) return;
+    throw new Error(
+      `${allowance.message || 'GivEnergy rate-limited this key (HTTP 429).'} ${what} was not attempted, because it cannot succeed until then. The local inverter above reads the same values for free, and the GivEnergy portal panel changes them with your portal sign-in.`
+    );
   }
 
   function post(key, pathname, body) {
@@ -534,6 +577,7 @@ function createGivEnergyClient(options) {
   /** One control section per call: 'schedules', 'battery' or 'ev'. Reading
       all three costs eleven cloud requests, so each loads on demand. */
   async function controlState(section) {
+    requireAllowance('the cloud read');
     const key = requireKey();
     const which = CONTROL_SECTIONS.includes(section) ? section : 'schedules';
     const cached = controlCache[which];
@@ -564,6 +608,7 @@ function createGivEnergyClient(options) {
   /** Write only the battery options that changed. Everything is checked
       before the first write, so a typo cannot leave it half-applied. */
   async function saveBatteryOptions(values) {
+    requireAllowance('the battery options write');
     const checked = planBatteryOptions(values);
     const key = requireKey();
     const account = await resolveAccount(key);
@@ -620,6 +665,7 @@ function createGivEnergyClient(options) {
 
   /** Save a timed charge, discharge or export schedule. */
   async function savePreset(presetId, settings) {
+    requireAllowance('the schedule write');
     if (!PRESET_IDS.includes(presetId)) {
       throw new Error(`Unknown schedule "${presetId}". Pick timed-charge, timed-discharge or timed-export.`);
     }
@@ -651,6 +697,7 @@ function createGivEnergyClient(options) {
 
   /** Setting 106 is solar charging: 2 on, 0 off. */
   async function setSolarCharging(enabled) {
+    requireAllowance('the solar charging write');
     const key = requireKey();
     const account = await resolveAccount(key);
     if (!account.ok) throw new Error(account.error);
@@ -679,6 +726,7 @@ function createGivEnergyClient(options) {
   };
 
   async function evCommand(command, data) {
+    requireAllowance('the EV command');
     const build = EV_COMMANDS[command];
     if (!build) throw new Error(`Unknown EV command "${command}".`);
     const body = build(data);
