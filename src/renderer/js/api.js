@@ -144,6 +144,7 @@ export const api = {
     publishCost: () => call(bridge.givenergy.publishCost()),
     tariff: (values) => call(bridge.givenergy.tariff(values)),
     flows: (values) => call(bridge.givenergy.flows(values)),
+    suppliers: () => call(bridge.givenergy.suppliers()),
     supplierTariffs: (values) => call(bridge.givenergy.supplierTariffs(values)),
     supplierRates: (values) => call(bridge.givenergy.supplierRates(values)),
   },

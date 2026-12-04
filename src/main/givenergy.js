@@ -1268,7 +1268,19 @@ function createGivEnergyClient(options) {
 
   const SUPPLIERS = [
     { id: 'octopus', name: 'Octopus Energy', base: 'https://api.octopus.energy/v1' },
+    /* EDF publishes no open tariff feed: it is still a supplier the tariff
+       can record, but its tariff name and rates are the user's to enter and
+       save with the rest. */
+    { id: 'edf', name: 'EDF Energy', base: null },
   ];
+
+  /** The suppliers Helios offers, and whether each publishes an open feed. */
+  function suppliers() {
+    return {
+      ok: true,
+      suppliers: SUPPLIERS.map(({ id, name, base }) => ({ id, name, open: Boolean(base) })),
+    };
+  }
   /** Octopus region letters, as the supplier publishes them. */
   const SUPPLIER_REGIONS = [
     ['A', 'Eastern England'],
@@ -1306,6 +1318,11 @@ function createGivEnergyClient(options) {
   /** The supplier's tariff list: the actual choice of tariff, sourced. */
   async function supplierTariffs(values) {
     const { supplier, region } = supplierOf(values);
+    if (!supplier.base) {
+      throw new Error(
+        `${supplier.name} publishes no open tariff list; type the tariff name and set the rates by hand.`
+      );
+    }
     const reply = await http.getJson(`${supplier.base}/products/?page_size=250`, {
       headers: { accept: 'application/json' },
       timeoutMs: REQUEST_TIMEOUT_MS,
@@ -1335,6 +1352,11 @@ function createGivEnergyClient(options) {
   /** The tariff's published windows and prices: the newest day stands. */
   async function supplierRates(values) {
     const { supplier, region } = supplierOf(values);
+    if (!supplier.base) {
+      throw new Error(
+        `${supplier.name} publishes no open rate feed; set the rates in the slots, they are saved with the tariff.`
+      );
+    }
     const code = String((values && values.code) || '').trim().toUpperCase();
     if (!/^[A-Z0-9-]+$/.test(code)) throw new Error('Pick one of the supplier’s tariffs first.');
     const tariffCode = `E-1R-${code}-${region}`;
@@ -1654,6 +1676,7 @@ function createGivEnergyClient(options) {
     flowUsage,
     supplierTariffs,
     supplierRates,
+    suppliers,
   };
 }
 

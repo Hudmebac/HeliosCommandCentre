@@ -876,6 +876,7 @@ function createIpcLayer(container) {
     givenergy.flowUsage(payload && payload.values)));
   // The supplier's tariffs come from its own open API, so no key and no call
   // against the GivEnergy allowance; the rates stay the user's to edit.
+  expose('helios:givenergy:supplier:list', guard('app.read', async () => givenergy.suppliers()));
   expose('helios:givenergy:supplier:tariffs', guard('app.read', async (payload) =>
     givenergy.supplierTariffs(payload && payload.values)));
   expose('helios:givenergy:supplier:rates', guard('app.read', async (payload) =>

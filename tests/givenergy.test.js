@@ -1256,3 +1256,28 @@ test('supplier rates: a partial published day is refused rather than priced', as
     /not the whole day/
   );
 });
+
+test('suppliers: the list names each supplier and whether it has an open feed', async () => {
+  const http = cloud([]);
+  const client = createGivEnergyClient({ secrets: secretStore(null), http });
+  const found = client.suppliers();
+  assert.deepEqual(found.suppliers.map((entry) => entry.id), ['octopus', 'edf']);
+  assert.equal(found.suppliers[0].open, true);
+  assert.equal(found.suppliers[1].open, false);
+  assert.equal(found.suppliers[1].name, 'EDF Energy');
+  assert.equal(http.calls.length, 0);
+});
+
+test('suppliers: EDF has no open feed, so its list and rates are asked for by hand', async () => {
+  const http = cloud([]);
+  const client = createGivEnergyClient({ secrets: secretStore(null), http });
+  await assert.rejects(
+    () => client.supplierTariffs({ supplier: 'edf', region: 'H' }),
+    /publishes no open tariff list/
+  );
+  await assert.rejects(
+    () => client.supplierRates({ supplier: 'edf', region: 'H', code: 'X' }),
+    /publishes no open rate feed/
+  );
+  assert.equal(http.calls.length, 0);
+});

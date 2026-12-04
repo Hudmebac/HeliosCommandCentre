@@ -79,6 +79,8 @@ export function render(host, app) {
     region: 'H',
     importCode: '',
     exportCode: '',
+    importName: '',
+    exportName: '',
   });
   /* The supplier and the chosen tariffs are sourced: a saved value is kept,
      and a missing one falls back to Octopus in Southern England. */
@@ -91,6 +93,8 @@ export function render(host, app) {
       region: String(saved.region || base.region).toUpperCase(),
       importCode: String(saved.importCode || ''),
       exportCode: String(saved.exportCode || ''),
+      importName: String(saved.importName || ''),
+      exportName: String(saved.exportName || ''),
     };
   };
   const tariffDefaults = () => ({
@@ -155,6 +159,8 @@ export function render(host, app) {
   let supplierChoices = null;
   let supplierBusy = false;
   let supplierError = '';
+  let suppliers = null;
+  let suppliersTried = false;
   let evPowerDraft = '';
   let evSessionDraft = '';
 
@@ -1062,6 +1068,21 @@ export function render(host, app) {
       readings; nothing here sends a request until the flows button is used. */
   function tariffPanel() {
     const today = (latest && latest.today) || {};
+    /* The supplier list is local: it names the feeds Helios can read. */
+    if (!suppliersTried) {
+      suppliersTried = true;
+      api.givenergy
+        .suppliers()
+        .then((found) => {
+          suppliers = found.suppliers || [];
+        })
+        .catch(() => {
+          suppliers = [];
+        })
+        .finally(() => {
+          if (!disposed) draw();
+        });
+    }
     const presets = [
       ['today', 'Today'],
       ['yesterday', 'Yesterday'],
@@ -1242,19 +1263,43 @@ export function render(host, app) {
         )
       );
     };
-    /* The supplier, the chosen tariffs and the rates are sourced from the
-       supplier's own open API; the rates stay editable and are saved. */
+    /* The supplier, the chosen tariffs and the rates: an open feed fills the
+       rates, a supplier without one (EDF) records its tariff name and takes
+       the rates the user enters. Both are saved with the tariff. */
     const supplierCard = () => {
       const supplier = tariff.supplier;
+      const known = (suppliers || [{ id: 'octopus', name: 'Octopus Energy', open: true }]).find(
+        (entry) => entry.id === supplier.id
+      );
+      const open = known ? known.open === true : supplier.id === 'octopus';
       const products = (direction) =>
         supplierChoices ? supplierChoices.tariffs.filter((product) => product.direction === direction) : [];
+      const supplierSelect = h(
+        'select',
+        {
+          style: { width: '100%' },
+          onchange: (event) => {
+            const picked = (
+              suppliers || [{ id: 'octopus', name: 'Octopus Energy', open: true }]
+            ).find((entry) => entry.id === event.target.value);
+            tariff.supplier.id = picked ? picked.id : 'octopus';
+            tariff.supplier.name = picked ? picked.name : 'Octopus Energy';
+            supplierChoices = null;
+            supplierError = '';
+            draw();
+          },
+        },
+        ...(suppliers || [{ id: 'octopus', name: 'Octopus Energy', open: true }]).map((entry) =>
+          h('option', { value: entry.id, selected: supplier.id === entry.id }, entry.name)
+        )
+      );
       const tariffSelect = (direction, key) => {
         const saved = supplier[key] || '';
-        const known = products(direction);
+        const waiting = products(direction);
         const options =
-          saved && !known.some((product) => product.code === saved)
-            ? [{ code: saved, name: `${saved} (not published now)` }].concat(known)
-            : known;
+          saved && !waiting.some((product) => product.code === saved)
+            ? [{ code: saved, name: `${saved} (not published now)` }].concat(waiting)
+            : waiting;
         return h(
           'select',
           {
@@ -1274,6 +1319,40 @@ export function render(host, app) {
           )
         );
       };
+      const tariffName = (key, label) =>
+        field(
+          label,
+          h('input', {
+            type: 'text',
+            value: supplier[key] || '',
+            placeholder: key === 'importName' ? 'e.g. EDF GoElectric' : 'e.g. Smart Export Guarantee',
+            style: { width: '100%' },
+            onchange: (event) => {
+              tariff.supplier[key] = event.target.value;
+            },
+          })
+        );
+      const regionSelect = h(
+        'select',
+        {
+          style: { width: '100%' },
+          onchange: (event) => {
+            tariff.supplier.region = event.target.value;
+            draw();
+            findSupplierTariffs();
+          },
+        },
+        ...SUPPLIER_REGIONS.map(([letter, name]) =>
+          h('option', { value: letter, selected: supplier.region === letter }, `${letter} · ${name}`)
+        )
+      );
+      const directions = open
+        ? [
+            field('Region', regionSelect),
+            field('Import tariff', tariffSelect('import', 'importCode')),
+            field('Export tariff', tariffSelect('export', 'exportCode')),
+          ]
+        : [tariffName('importName', 'Import tariff name'), tariffName('exportName', 'Export tariff name')];
       return h(
         'div',
         { class: 'panel' },
@@ -1281,21 +1360,56 @@ export function render(host, app) {
           'div',
           { class: 'panel-head' },
           h('h2', null, 'Supplier and tariff'),
-          h('span', { class: 'hint' }, supplierBusy ? 'reading…' : 'sourced from the supplier')
+          h(
+            'span',
+            { class: 'hint' },
+            supplierBusy ? 'reading…' : open ? 'sourced from the supplier' : 'no open feed — your rates'
+          )
         ),
         h(
           'div',
           { class: 'panel-body stack' },
           h(
             'div',
+            {
+              class: 'widget-actions',
+              style: {
+                display: 'grid',
+                'grid-template-columns': 'minmax(0, 1fr) auto',
+                gap: '10px',
+                'align-items': 'end',
+              },
+            },
+            field('Supplier', supplierSelect),
+            open
+              ? h(
+                  'button',
+                  { class: 'ghost', onclick: () => findSupplierTariffs() },
+                  supplierChoices ? 'Find the tariffs again' : 'Find the tariffs'
+                )
+              : h('span', { class: 'hint' }, 'type the tariff and its rates')
+          ),
+          h(
+            'div',
+            {
+              class: 'widget-actions',
+              style: {
+                display: 'grid',
+                'grid-template-columns': open
+                  ? 'minmax(0, 1fr) repeat(2, minmax(0, 1.2fr))'
+                  : 'repeat(2, minmax(0, 1fr))',
+                gap: '10px',
+                'align-items': 'end',
+              },
+            },
+            ...directions
+          ),
+          h(
+            'div',
             { class: 'widget-actions' },
-            h('span', { class: 'hint' }, 'Supplier'),
-            h('span', { class: 'mono' }, supplier.name),
-            h(
-              'button',
-              { class: 'ghost', onclick: () => findSupplierTariffs() },
-              supplierChoices ? 'Find the tariffs again' : 'Find the tariffs'
-            ),
+            open
+              ? h('button', { class: 'primary', onclick: () => readSupplierRates() }, 'Read the rates')
+              : h('span', { class: 'hint' }, 'EDF publishes no open rate feed: the rates you set are saved with the tariff.'),
             h(
               'span',
               { class: 'hint' },
@@ -1305,45 +1419,10 @@ export function render(host, app) {
                   } import · ${
                     supplierChoices.tariffs.filter((product) => product.direction === 'export').length
                   } export`
-                : 'the supplier’s open API needs no key'
+                : open
+                  ? 'the supplier’s open API needs no key'
+                  : ''
             )
-          ),
-          h(
-            'div',
-            {
-              class: 'widget-actions',
-              style: {
-                display: 'grid',
-                'grid-template-columns': 'minmax(0, 1fr) repeat(2, minmax(0, 1.2fr))',
-                gap: '10px',
-                'align-items': 'end',
-              },
-            },
-            field(
-              'Region',
-              h(
-                'select',
-                {
-                  style: { width: '100%' },
-                  onchange: (event) => {
-                    tariff.supplier.region = event.target.value;
-                    draw();
-                    findSupplierTariffs();
-                  },
-                },
-                ...SUPPLIER_REGIONS.map(([letter, name]) =>
-                  h('option', { value: letter, selected: supplier.region === letter }, `${letter} · ${name}`)
-                )
-              )
-            ),
-            field('Import tariff', tariffSelect('import', 'importCode')),
-            field('Export tariff', tariffSelect('export', 'exportCode'))
-          ),
-          h(
-            'div',
-            { class: 'widget-actions' },
-            h('button', { class: 'primary', onclick: () => readSupplierRates() }, 'Read the rates'),
-            h('span', { class: 'hint' }, 'the rates fill the slots below and stay yours to edit and save')
           ),
           supplierError ? h('div', { class: 'widget-error' }, supplierError) : null
         )
