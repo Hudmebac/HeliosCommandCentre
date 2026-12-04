@@ -415,6 +415,7 @@ const RENDERERS = {
     const appsButton = h('button', { type: 'button', class: 'mini-btn', title: 'Read the app list again' }, 'Apps');
     const launchButton = h('button', { type: 'button', class: 'primary mini-btn' }, 'Launch');
     const pauseButton = h('button', { type: 'button', class: 'mini-btn', title: 'Pause or resume the screen capture' }, 'Pause');
+    const snapshotButton = h('button', { type: 'button', class: 'mini-btn', title: 'Save this frame as a PNG in data/screenshots' }, 'Snapshot');
     const screenHost = h('div', { class: 'firetv-screen' }, image, blankHint, screenNote);
     const pad = h(
       'div',
@@ -456,7 +457,12 @@ const RENDERERS = {
         pad,
         h('div', { class: 'stack', style: { gap: '6px' } }, showingLine, keys, widget.config.showApps === false ? null : appsRow)
       ),
-      h('div', { style: { display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', gap: '8px' } }, statusLine, pauseButton)
+      h(
+        'div',
+        { style: { display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', gap: '8px' } },
+        statusLine,
+        h('div', { style: { display: 'flex', gap: '6px', 'flex-shrink': '0' } }, snapshotButton, pauseButton)
+      )
     );
 
     async function press(id) {
@@ -540,6 +546,25 @@ const RENDERERS = {
         if (!stopped && !paused) timer = setTimeout(capture, interval);
       }
     }
+    snapshotButton.addEventListener('click', async () => {
+      snapshotButton.disabled = true;
+      try {
+        const result = await ctx.api.devices.snapshot(device.id);
+        if (result && result.ok) {
+          statusLine.textContent = `Saved ${result.file}`;
+          ctx.toast(`Snapshot saved to ${result.file}`, 'ok');
+        } else {
+          statusLine.textContent = truncate((result && result.error) || 'Snapshot failed', 120);
+          ctx.toast((result && result.error) || 'Snapshot failed', result && result.blank ? 'warn' : 'error');
+        }
+      } catch (error) {
+        statusLine.textContent = truncate(error.message, 120);
+        ctx.toast(error.message, 'error');
+      } finally {
+        snapshotButton.disabled = false;
+      }
+    });
+
     pauseButton.addEventListener('click', () => {
       paused = !paused;
       pauseButton.textContent = paused ? 'Resume' : 'Pause';

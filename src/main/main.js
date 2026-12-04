@@ -441,6 +441,10 @@ async function runSmokeTest(window, container) {
       Boolean(wifiBridge && !wifiBridge.error && wifiBridge.reported && wifiBridge.folder),
       JSON.stringify(wifiBridge).slice(0, 240)
     );
+    const snapshotBridge = await window.webContents.executeJavaScript(
+      "typeof (window.helios && window.helios.devices && window.helios.devices.snapshot) === 'function'"
+    );
+    add('snapshot bridge exposed', snapshotBridge === true, String(snapshotBridge));
     add('shell mounted', dom.hasSidebar && dom.hasCanvas, dom.bodyText.replace(/\s+/g, ' '));
     const stub = require('node:http').createServer((req, res) => {
       if (req.url === '/api/status') {

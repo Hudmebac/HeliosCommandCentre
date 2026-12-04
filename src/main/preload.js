@@ -72,6 +72,7 @@ contextBridge.exposeInMainWorld('helios', {
     clearCredential: (deviceId) => call('helios:device:credential:clear', { deviceId }),
     apps: (deviceId) => call('helios:device:apps', { deviceId }),
     screen: (deviceId) => call('helios:device:screen', { deviceId }),
+    snapshot: (deviceId) => call('helios:device:snapshot', { deviceId }),
   },
 
   inventory: {

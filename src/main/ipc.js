@@ -12,6 +12,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { ipcMain, shell, BrowserWindow, clipboard } = require('electron');
 const windowManager = require('./window');
+const { saveScreenshot } = require('./screenshots');
 const schema = require('../shared/schema');
 const { findDuplicate } = require('../shared/device-address');
 const { renderDiscoveryReport } = require('./report');
@@ -998,6 +999,28 @@ function createIpcLayer(container) {
   expose('helios:device:screen', guard('device.control', async (payload) => {
     const device = findDevice(store.get(), payload.deviceId);
     return registry.screen(device, makeContext(device));
+  }));
+
+  /* Keep a shot on disk so it can be opened and shared. A black frame is
+     refused: an HDMI input or DRM video never reaches the framebuffer, so the
+     file would only ever be a black rectangle. */
+  expose('helios:device:snapshot', guard('device.control', async (payload) => {
+    const device = findDevice(store.get(), payload.deviceId);
+    const shot = await registry.screen(device, makeContext(device));
+    const saved = saveScreenshot(shot, {
+      folder: path.join(paths.DATA_DIR, 'screenshots'),
+      name: device.name,
+    });
+    if (saved.ok) {
+      audit.append({
+        role: auth.role(),
+        action: 'device.snapshot',
+        target: device.id,
+        result: 'ok',
+        detail: { file: saved.file, bytes: saved.bytes },
+      });
+    }
+    return saved;
   }));
 
   expose('helios:device:credential:set', guard('credentials.write', async (payload) => {
