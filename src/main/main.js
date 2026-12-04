@@ -30,6 +30,7 @@ const { createPortalReader } = require('./givenergy-portal');
 const { createWifiLog } = require('./wifi');
 const { createWatched } = require('./watched');
 const { createSkyInput } = require('./skyinput');
+const { createTvTimeline } = require('./tvtimeline');
 const { createAuth } = require('./authz');
 const { createPluginRegistry } = require('./plugins/registry');
 const { createMqttManager } = require('./mqtt-manager');
@@ -180,6 +181,7 @@ async function boot() {
   const wifiLog = createWifiLog({ log });
   const watchedLog = createWatched({ log });
   const skyInput = createSkyInput({ log });
+  const tvTimeline = createTvTimeline({ file: path.join(paths.DATA_DIR, 'tv-timeline.jsonl'), log });
   const givenergy = createGivEnergyClient({
     secrets,
     http,
@@ -240,7 +242,7 @@ async function boot() {
   const container = {
     appVersion: app.getVersion(),
     store, audit, auth, secrets, registry: registryHolder.current, mqtt, datasource,
-    telemetry, ai, recovery, alexaAccount, givenergy, wifiLog, watchedLog, skyInput, paths, log,
+    telemetry, ai, recovery, alexaAccount, givenergy, wifiLog, watchedLog, skyInput, tvTimeline, paths, log,
     getWindows,
     reloadPlugins,
     openPopout: (options) => windows.createPopoutWindow(options),
@@ -279,7 +281,7 @@ async function boot() {
   if (state0.settings.allowUserPlugins) {
     log(`user plugins enabled: ${registryHolder.current.diagnostics().loaded}`);
   }
-  services = { store, telemetry, mqtt, registryHolder, alexaAccount, usageTimer, portal };
+  services = { store, telemetry, mqtt, registryHolder, alexaAccount, usageTimer, portal, tvTimeline };
   return container;
 }
 
@@ -332,6 +334,11 @@ if (!app.requestSingleInstanceLock() && !isSmoke) {
       installGlobalSecurity();
       installAppProtocol();
       const container = await boot();
+      container.tvTimeline.start(() => {
+        const state = container.store.get();
+        const tv = state.devices.find((device) => device.pluginId === 'androidtv' && device.host);
+        return tv ? `${tv.host}:${tv.port || 5555}` : '';
+      });
       const window = createWindow({ hidden: isSmoke });
       if (isSmoke) {
         const result = await runSmokeTest(window, container);
@@ -361,6 +368,7 @@ if (!app.requestSingleInstanceLock() && !isSmoke) {
       services.telemetry.stop();
       services.mqtt.closeAll();
       services.alexaAccount.stop();
+      services.tvTimeline.stop();
     }
   });
 }
@@ -480,6 +488,21 @@ async function runSmokeTest(window, container) {
       'Sky input answers over the bridge',
       Boolean(skyBridge && !skyBridge.error && skyBridge.answered),
       JSON.stringify(skyBridge).slice(0, 240)
+    );
+    const timelineBridge = await window.webContents.executeJavaScript(`(async () => {
+      if (!window.helios || !window.helios.tv) return { error: 'tv bridge missing' };
+      const timeline = await window.helios.tv.timeline();
+      return {
+        answered: Boolean(timeline && typeof timeline === 'object' && Array.isArray(timeline.spans)),
+        spans: timeline && Array.isArray(timeline.spans) ? timeline.spans.length : 0,
+        current: timeline && timeline.current ? timeline.current.kind : '',
+        note: (timeline && (timeline.error || timeline.hint)) || '',
+      };
+    })()`);
+    add(
+      'TV timeline answers over the bridge',
+      Boolean(timelineBridge && !timelineBridge.error && timelineBridge.answered),
+      JSON.stringify(timelineBridge).slice(0, 240)
     );
     const watchedPage = await window.webContents.executeJavaScript(`(async () => {
       const button = document.querySelector('[data-nav="watched"]');

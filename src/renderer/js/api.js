@@ -121,6 +121,9 @@ export const api = {
   sky: {
     now: (skyHost) => call(bridge.sky.now(skyHost)),
   },
+  tv: {
+    timeline: (since) => call(bridge.tv.timeline(since)),
+  },
   mqtt: {
     subscribe: (brokerUrl, topic) => call(bridge.mqtt.subscribe(brokerUrl, topic)),
     unsubscribe: (brokerUrl, topic) => call(bridge.mqtt.unsubscribe(brokerUrl, topic)),

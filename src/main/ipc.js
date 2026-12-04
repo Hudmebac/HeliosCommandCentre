@@ -30,7 +30,7 @@ const MAX_SCAN_TIMEOUT = 30;
 function createIpcLayer(container) {
   const {
     store, audit, auth, secrets, mqtt, datasource, telemetry, ai, recovery, alexaAccount, givenergy,
-    wifiLog, watchedLog, skyInput, paths, getWindows, reloadPlugins, appMetrics,
+    wifiLog, watchedLog, skyInput, tvTimeline, paths, getWindows, reloadPlugins, appMetrics,
   } = container;
 
   // Resolve the registry dynamically: enabling user plugins swaps the instance.
@@ -1242,6 +1242,9 @@ function createIpcLayer(container) {
       skyHost: (payload && payload.skyHost) || (puck && puck.host) || state.ui.skyHost || '',
     });
   }));
+
+  expose('helios:tv:timeline', guard('app.read', async (payload) =>
+    tvTimeline.read({ since: payload && payload.since })));
 
   expose('helios:data:action', guard('device.control', async (payload) => {
     const httpClient = require('./http');

@@ -20,6 +20,36 @@ function tile(label, text, note) {
   );
 }
 
+function duration(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return '—';
+  const minutes = Math.round(ms / 60000);
+  if (minutes < 1) return '<1 min';
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours} h ${String(minutes % 60).padStart(2, '0')} m`;
+}
+
+function clock(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+}
+
+const KIND_LABEL = { sky: 'Sky input', tv: 'Fire TV', off: 'TV off', unknown: 'no data' };
+
+/* Which span was running at this instant, so a video can be placed on the TV
+   rather than merely counted. */
+function spanAt(spans, iso) {
+  if (!iso) return null;
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return null;
+  for (let index = spans.length - 1; index >= 0; index -= 1) {
+    const span = spans[index];
+    if (Date.parse(span.from) <= at && at < Date.parse(span.to)) return span;
+  }
+  return null;
+}
+
 function whenText(entry) {
   if (!entry || !entry.at) return (entry && entry.text) || 'unknown time';
   const date = new Date(entry.at);
@@ -60,9 +90,12 @@ export function render(host) {
     readButton.disabled = true;
     status.textContent = 'Reading the YouTube export…';
     try {
-      const report = await api.watched.history(folder.value.trim() || undefined);
+      const [report, timeline] = await Promise.all([
+        api.watched.history(folder.value.trim() || undefined),
+        api.tv.timeline().catch(() => null),
+      ]);
       if (stopped || ticket !== pending) return;
-      draw(report);
+      draw(report, timeline);
       status.textContent = report.ok
         ? `${formatNumber(report.count, 0)} videos from ${report.file.split(/[\\/]/).pop()}${report.updatedAt ? ` · exported ${timeAgo(report.updatedAt)}` : ''}`
         : report.error;
@@ -86,7 +119,8 @@ export function render(host) {
     }
   }
 
-  function draw(report) {
+  function draw(report, timeline) {
+    const spans = (timeline && timeline.spans) || [];
     if (!report || !report.ok || !report.count) {
       bodyHost.replaceChildren(
         h(
@@ -132,8 +166,10 @@ export function render(host) {
         )
       );
 
-    const rows = (report.entries || []).slice(0, 60).map((entry) =>
-      h(
+    const rows = (report.entries || []).slice(0, 60).map((entry) => {
+      const span = spanAt(spans, entry.at);
+      const where = span && !span.gap ? span.kind : 'unknown';
+      return h(
         'tr',
         null,
         h('td', { class: 'mono' }, whenText(entry)),
@@ -155,9 +191,20 @@ export function render(host) {
             : h('span', null, entry.title),
           entry.removed ? h('div', { class: 'hint' }, 'no longer available') : null
         ),
-        h('td', null, entry.channel || '—')
-      )
-    );
+        h('td', null, entry.channel || '—'),
+        h(
+          'td',
+          null,
+          span
+            ? h(
+                'span',
+                { class: `badge ${where === 'sky' ? 'online' : where === 'tv' ? 'unknown' : 'offline'}` },
+                where === 'sky' ? 'Sky' : where === 'tv' ? 'Fire TV' : KIND_LABEL[where] || '—'
+              )
+            : h('span', { class: 'hint' }, 'not logged')
+        )
+      );
+    });
 
     bodyHost.replaceChildren(
       h(
@@ -165,6 +212,11 @@ export function render(host) {
         { class: 'stats' },
         tile('Videos', formatNumber(report.count, 0), `${days.length} day${days.length === 1 ? '' : 's'} with a watch`),
         tile('Today', formatNumber(report.todayCount, 0), 'since midnight, local time'),
+        tile(
+          'On Sky today',
+          duration(timeline && timeline.today ? timeline.today.skyMs : 0),
+          timeline && timeline.today && timeline.today.tvMs ? `Fire TV ${duration(timeline.today.tvMs)}` : 'from the TV log'
+        ),
         tile(
           'Last watched',
           report.lastAt ? timeAgo(report.lastAt) : '—',
@@ -203,10 +255,65 @@ export function render(host) {
             h(
               'thead',
               null,
-              h('tr', null, h('th', null, 'When'), h('th', null, 'Video'), h('th', null, 'Channel'))
+              h(
+                'tr',
+                null,
+                h('th', null, 'When'),
+                h('th', null, 'Video'),
+                h('th', null, 'Channel'),
+                h('th', null, 'Where')
+              )
             ),
             h('tbody', null, ...rows)
           )
+        )
+      ),
+      h(
+        'div',
+        { class: 'panel' },
+        h(
+          'div',
+          { class: 'panel-head' },
+          h('h2', null, 'TV use'),
+          h('span', { class: 'hint' }, 'Sky input, Fire TV and off spans · sampled every 30 s')
+        ),
+        h(
+          'div',
+          { class: 'panel-body stack' },
+          !timeline
+            ? h('div', { class: 'hint' }, 'The TV timeline could not be read.')
+            : timeline.ok === false
+              ? h('div', { class: 'hint' }, timeline.error || 'The TV timeline could not be read.')
+              : timeline.missing
+                ? h('div', { class: 'hint' }, timeline.hint || 'Helios has not logged the TV yet.')
+                : h(
+                    'div',
+                    { class: 'stack', style: { gap: '3px' } },
+                    ...spans.slice(-30).reverse().map((span) =>
+                      h(
+                        'div',
+                        { class: 'kv' },
+                        h(
+                          'span',
+                          { class: 'mono' },
+                          `${span.from.slice(5, 10)} ${clock(span.from)} → ${clock(span.to)}`
+                        ),
+                        h(
+                          'span',
+                          null,
+                          `${KIND_LABEL[span.kind] || span.kind} · ${duration(Date.parse(span.to) - Date.parse(span.from))}`
+                        )
+                      )
+                    )
+                  ),
+          timeline && timeline.current
+            ? h(
+                'div',
+                { class: 'hint' },
+                `Now: ${KIND_LABEL[timeline.current.kind] || timeline.current.kind}` +
+                  (timeline.current.olderThanSec > 90 ? ' · the last sample is older than one interval' : '')
+              )
+            : null
         )
       ),
       report.channels && report.channels.length > 1
@@ -236,7 +343,7 @@ export function render(host) {
       h(
         'div',
         { class: 'hint' },
-        'Read from the export only: this page never signs in to YouTube, so it shows what the history file records — titles, channels and times — and nothing about what was on screen.'
+        'Titles come from the export, which never signs in to YouTube; the Where column and the TV use panel come from the Fire TV itself, so a video is marked Sky only when the set was on that input at that minute. The picture itself is never captured.'
       )
     );
   }

@@ -128,6 +128,10 @@ contextBridge.exposeInMainWorld('helios', {
     now: (skyHost) => call('helios:sky:now', { skyHost }),
   },
 
+  tv: {
+    timeline: (since) => call('helios:tv:timeline', { since }),
+  },
+
   mqtt: {
     subscribe: (brokerUrl, topic) => call('helios:mqtt:subscribe', { brokerUrl, topic }),
     unsubscribe: (brokerUrl, topic) => call('helios:mqtt:unsubscribe', { brokerUrl, topic }),
