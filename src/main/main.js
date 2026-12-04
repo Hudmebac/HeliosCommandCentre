@@ -27,6 +27,7 @@ const { createAuditLog } = require('./audit');
 const { createSecretStore } = require('./secrets');
 const { createGivEnergyClient } = require('./givenergy');
 const { createPortalReader } = require('./givenergy-portal');
+const { createWifiLog } = require('./wifi');
 const { createAuth } = require('./authz');
 const { createPluginRegistry } = require('./plugins/registry');
 const { createMqttManager } = require('./mqtt-manager');
@@ -174,6 +175,7 @@ async function boot() {
     log,
     electron: require('electron'),
   });
+  const wifiLog = createWifiLog({ log });
   const givenergy = createGivEnergyClient({
     secrets,
     http,
@@ -234,7 +236,7 @@ async function boot() {
   const container = {
     appVersion: app.getVersion(),
     store, audit, auth, secrets, registry: registryHolder.current, mqtt, datasource,
-    telemetry, ai, recovery, alexaAccount, givenergy, paths, log,
+    telemetry, ai, recovery, alexaAccount, givenergy, wifiLog, paths, log,
     getWindows,
     reloadPlugins,
     openPopout: (options) => windows.createPopoutWindow(options),
@@ -422,7 +424,23 @@ async function runSmokeTest(window, container) {
       bodyText: document.body.innerText.slice(0, 120)
     }))()`);
     add('preload bridge exposed', dom.bridge, dom.title);
-    add('navigation rendered', dom.navItems >= 6, `${dom.navItems} nav items`);
+    add('navigation rendered', dom.navItems >= 12, `${dom.navItems} nav items`);
+    const wifiBridge = await window.webContents.executeJavaScript(`(async () => {
+      if (!window.helios || !window.helios.wifi) return { error: 'wifi bridge missing' };
+      const history = await window.helios.wifi.history();
+      return {
+        reported: Boolean(history && (history.ok || history.missing)),
+        folder: history && history.folder,
+        file: history && history.file,
+        runs: history && history.rows ? history.rows.length : 0,
+        error: history && history.ok ? '' : history && history.error,
+      };
+    })()`);
+    add(
+      'wifi log answers over the bridge',
+      Boolean(wifiBridge && !wifiBridge.error && wifiBridge.reported && wifiBridge.folder),
+      JSON.stringify(wifiBridge).slice(0, 240)
+    );
     add('shell mounted', dom.hasSidebar && dom.hasCanvas, dom.bodyText.replace(/\s+/g, ' '));
     const stub = require('node:http').createServer((req, res) => {
       if (req.url === '/api/status') {
@@ -441,7 +459,7 @@ async function runSmokeTest(window, container) {
     await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
     const stubPort = stub.address().port;
     const viewProbe = [];
-    for (const name of ['dashboard', 'devices', 'alexa', 'discovery', 'studio', 'plugins', 'ai', 'givenergy', 'givportal', 'recovery', 'settings']) {
+    for (const name of ['dashboard', 'devices', 'alexa', 'discovery', 'wifi', 'studio', 'plugins', 'ai', 'givenergy', 'givportal', 'recovery', 'settings']) {
       const probe = await window.webContents.executeJavaScript(
         "(async () => { const button = document.querySelector('[data-nav=\"" + name + "\"]'); if (!button) return { name: '" + name + "', error: 'nav button missing' }; button.click(); await new Promise((resolve) => setTimeout(resolve, 350)); const host = document.getElementById('view'); const text = host ? host.innerText : ''; const placeholders = []; if (/(^|\\n)\\s*null\\s*($|\\n)/.test(text)) placeholders.push('null'); if (/\\bundefined\\b/.test(text)) placeholders.push('undefined'); if (/\\bNaN\\b/.test(text)) placeholders.push('NaN'); return { name: '" + name + "', length: text.length, placeholders }; })()"
       );

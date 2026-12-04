@@ -1107,6 +1107,85 @@ const RENDERERS = {
     return { el, destroy: stop };
   },
 
+  'wifi-link'(body, widget, ctx) {
+    const band = h('span', { class: 'badge unknown' }, '—');
+    const rate = h('div', { class: 'big-value' }, '—');
+    const channel = h('div', { class: 'kv' }, h('span', 'Channel'), h('span', '—'));
+    const signal = h('div', { class: 'kv' }, h('span', 'Signal'), h('span', '—'));
+    const note = h('div', { class: 'hint' }, 'Reading the Wi-Fi log…');
+    const el = h(
+      'div',
+      { class: 'stack', style: { gap: '5px', height: '100%' } },
+      h(
+        'div',
+        { style: { display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' } },
+        h('span', { class: 'hint' }, 'Band'),
+        band
+      ),
+      rate,
+      widget.config.showChannel === false ? null : channel,
+      widget.config.showSignal === false ? null : signal,
+      note
+    );
+    const stop = poll(async () => {
+      const history = await ctx.api.wifi.history();
+      if (!history || !history.ok || !history.latest) {
+        band.className = 'badge offline';
+        band.textContent = 'no log';
+        rate.textContent = '—';
+        note.textContent = history && history.error ? truncate(history.error, 60) : 'Run log-wifi.sh in the Home Wifi folder';
+        return;
+      }
+      const latest = history.latest;
+      band.className = `badge ${latest.band ? 'online' : 'unknown'}`;
+      band.textContent = latest.band || 'unknown';
+      rate.replaceChildren(
+        h('span', null, latest.phyMbps === null ? '—' : formatNumber(latest.phyMbps, 0)),
+        h('span', { class: 'unit' }, 'Mbps')
+      );
+      channel.lastChild.textContent = latest.channel === null ? '—' : `ch ${latest.channel}`;
+      signal.lastChild.textContent =
+        latest.rssiDbm === null
+          ? '—'
+          : `${latest.rssiDbm} dBm${latest.signal === null ? '' : ` · ${Math.round(latest.signal * 100)} %`}`;
+      note.textContent = `${latest.phase || latest.time} · ${timeAgo(history.updatedAt || latest.at)}`;
+    }, 60000);
+    return { el, destroy: stop };
+  },
+
+  'wifi-speed'(body, widget, ctx) {
+    const value = h('div', { class: 'big-value' }, '—');
+    const streams = h('div', { class: 'hint' }, 'Reading the Wi-Fi log…');
+    const latencyLine = h('div', { class: 'hint' });
+    const trend = h('div', { style: { flex: '1', 'min-height': '30px', display: 'flex' } });
+    const el = h('div', { class: 'stack', style: { gap: '4px', height: '100%' } }, value, streams, latencyLine, trend);
+    const runs = Math.max(4, Math.min(30, Number(widget.config.runs) || 12));
+    const stop = poll(async () => {
+      const history = await ctx.api.wifi.history();
+      if (!history || !history.ok || !history.latest) {
+        value.textContent = '—';
+        streams.textContent = history && history.error ? truncate(history.error, 60) : 'Run log-wifi.sh in the Home Wifi folder';
+        latencyLine.textContent = '';
+        trend.replaceChildren();
+        return;
+      }
+      const latest = history.latest;
+      value.replaceChildren(
+        h('span', null, latest.t4 === null ? '—' : formatNumber(latest.t4, 1)),
+        h('span', { class: 'unit' }, 'Mbps')
+      );
+      streams.textContent = `1 stream ${formatNumber(latest.t1, 1)} · 8 streams ${formatNumber(latest.t8, 1)} Mbps`;
+      latencyLine.textContent =
+        widget.config.showLatency === false
+          ? ''
+          : `hub ${formatNumber(latest.pingHubMs, 0)} ms · internet ${formatNumber(latest.pingNetMs, 0)} ms`;
+      trend.replaceChildren(
+        sparkline((history.series || []).slice(-runs).map((row) => ({ v: row.t4 })), { id: `wifi-${widget.id}` })
+      );
+    }, 60000);
+    return { el, destroy: stop };
+  },
+
   graph(body, widget, ctx) {
     const unit = widget.config.unit || '';
     const current = h('div', { class: 'big-value' }, '—');

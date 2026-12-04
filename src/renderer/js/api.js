@@ -109,6 +109,9 @@ export const api = {
     network: (host, ports) => call(bridge.data.network(host, ports)),
     action: (payload) => call(bridge.data.action(payload)),
   },
+  wifi: {
+    history: (dir) => call(bridge.wifi.history(dir)),
+  },
   mqtt: {
     subscribe: (brokerUrl, topic) => call(bridge.mqtt.subscribe(brokerUrl, topic)),
     unsubscribe: (brokerUrl, topic) => call(bridge.mqtt.unsubscribe(brokerUrl, topic)),

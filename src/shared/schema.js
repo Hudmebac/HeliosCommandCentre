@@ -226,6 +226,30 @@ const WIDGET_KINDS = [
     ],
   },
   {
+    id: 'wifi-link',
+    label: 'Wi-Fi link',
+    group: 'Network',
+    description: 'Band, channel, PHY rate and signal from the Home WiFi log.',
+    needsDevice: false,
+    defaultSize: [4, 3],
+    fields: [
+      f('showChannel', 'Show channel', 'boolean', { default: true }),
+      f('showSignal', 'Show signal', 'boolean', { default: true }),
+    ],
+  },
+  {
+    id: 'wifi-speed',
+    label: 'Wi-Fi throughput',
+    group: 'Network',
+    description: 'Download rate per stream and latency from the Home WiFi log.',
+    needsDevice: false,
+    defaultSize: [5, 3],
+    fields: [
+      f('showLatency', 'Show latency', 'boolean', { default: true }),
+      f('runs', 'Runs in the trend', 'number', { default: 12, min: 4, max: 30 }),
+    ],
+  },
+  {
     id: 'graph',
     label: 'Graph',
     group: 'Data',
@@ -512,6 +536,7 @@ const DEFAULT_SETTINGS = {
   allowUserPlugins: false,
   hideCredentialsInLogs: true,
   cameraRefreshMigratedHalf: false,
+  wifiTilesAdded: false,
   ai: {
     provider: 'ollama',
     baseUrl: 'http://127.0.0.1:11434',
@@ -816,7 +841,7 @@ function defaultState() {
     devices: [],
     widgetTemplates: [],
     plugins: { disabled: [], userPluginHashes: {} },
-    ui: { activeDashboardId: dashboards[0].id, sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null, givenergyTariff: null, givenergyTab: null },
+    ui: { activeDashboardId: dashboards[0].id, sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null, givenergyTariff: null, givenergyTab: null, wifiDir: '' },
   };
 }
 
@@ -917,7 +942,7 @@ function migrateState(raw) {
     }
     state.settings.themePresetVersion = THEME_PRESET_VERSION;
   }
-  state.ui = Object.assign({ activeDashboardId: '', sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null, givenergyTariff: null }, isPlainObject(raw.ui) ? raw.ui : {});
+  state.ui = Object.assign({ activeDashboardId: '', sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null, givenergyTariff: null, wifiDir: '' }, isPlainObject(raw.ui) ? raw.ui : {});
   state.plugins = Object.assign({ disabled: [], userPluginHashes: {} }, isPlainObject(raw.plugins) ? raw.plugins : {});
   state.dashboards = (Array.isArray(raw.dashboards) ? raw.dashboards : []).map(sanitiseDashboard);
   state.devices = (Array.isArray(raw.devices) ? raw.devices : []).map(sanitiseDevice);
@@ -969,6 +994,20 @@ function migrateState(raw) {
       }
     }
     state.settings.cameraRefreshMigratedHalf = true;
+  }
+  /* The Wi-Fi dashboard lives in the Network tab: once, and only into an empty
+     Network dashboard, so a layout the owner built is never replaced. */
+  if (!state.settings.wifiTilesAdded) {
+    const networkDashboard = state.dashboards.find(
+      (dashboard) => dashboard.id === 'network' || /^network$/i.test(dashboard.name)
+    );
+    if (networkDashboard && !networkDashboard.widgets.length) {
+      networkDashboard.widgets = flowWidgets([
+        sanitiseWidget({ kind: 'wifi-link', title: 'Wi-Fi link', x: 0, y: 0, w: 4, h: 3 }),
+        sanitiseWidget({ kind: 'wifi-speed', title: 'Wi-Fi throughput', x: 4, y: 0, w: 6, h: 3 }),
+      ]);
+    }
+    state.settings.wifiTilesAdded = true;
   }
   const dashboardIds = new Set(state.dashboards.map((dashboard) => dashboard.id));
   if (!dashboardIds.has(state.ui.activeDashboardId)) {

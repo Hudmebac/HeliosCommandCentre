@@ -29,7 +29,7 @@ const MAX_SCAN_TIMEOUT = 30;
 function createIpcLayer(container) {
   const {
     store, audit, auth, secrets, mqtt, datasource, telemetry, ai, recovery, alexaAccount, givenergy,
-    paths, getWindows, reloadPlugins, appMetrics,
+    wifiLog, paths, getWindows, reloadPlugins, appMetrics,
   } = container;
 
   // Resolve the registry dynamically: enabling user plugins swaps the instance.
@@ -366,6 +366,7 @@ function createIpcLayer(container) {
       }
       if (schema.isPlainObject(payload.givenergyTariff)) state.ui.givenergyTariff = payload.givenergyTariff;
       if (typeof payload.givenergyTab === 'string') state.ui.givenergyTab = payload.givenergyTab.slice(0, 20);
+      if (typeof payload.wifiDir === 'string') state.ui.wifiDir = payload.wifiDir.trim().slice(0, 260);
     }, 'ui-update').state.ui;
   }));
 
@@ -1183,6 +1184,11 @@ function createIpcLayer(container) {
       ports: results,
       ms: Date.now() - started,
     };
+  }));
+
+  expose('helios:wifi:history', guard('app.read', async (payload) => {
+    const state = store.get();
+    return wifiLog.read({ dir: payload.dir || state.ui.wifiDir });
   }));
 
   expose('helios:data:action', guard('device.control', async (payload) => {

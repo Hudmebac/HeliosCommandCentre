@@ -19,6 +19,7 @@ import * as pluginsView from './views/plugins.js';
 import * as aiView from './views/ai.js';
 import * as givenergyView from './views/givenergy.js';
 import * as givPortalView from './views/givportal.js';
+import * as wifiView from './views/wifi.js';
 import * as recoveryView from './views/recovery.js';
 import * as settingsView from './views/settings.js';
 
@@ -38,6 +39,7 @@ const VIEWS = {
   ai: aiView,
   givenergy: givenergyView,
   givportal: givPortalView,
+  wifi: wifiView,
   recovery: recoveryView,
   settings: settingsView,
 };
@@ -52,6 +54,7 @@ const TITLES = {
   ai: 'Helios AI',
   givenergy: 'GivEnergy',
   givportal: 'GivEnergy portal',
+  wifi: 'WiFi',
   recovery: 'Recovery Centre',
   settings: 'Settings',
 };
