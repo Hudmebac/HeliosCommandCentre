@@ -151,6 +151,8 @@ contextBridge.exposeInMainWorld('helios', {
     publishCost: () => call('helios:givenergy:publish:cost'),
     tariff: (values) => call('helios:givenergy:tariff', { values }),
     flows: (values) => call('helios:givenergy:flows', { values }),
+    supplierTariffs: (values) => call('helios:givenergy:supplier:tariffs', { values }),
+    supplierRates: (values) => call('helios:givenergy:supplier:rates', { values }),
   },
 
   recovery: {

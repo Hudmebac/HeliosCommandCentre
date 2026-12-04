@@ -1112,3 +1112,92 @@ test('half-hourly flows: a 429 is reported and the entered usage is untouched', 
   );
   assert.equal(client.publishCost().blocked, true);
 });
+
+test('supplier tariffs: the supplier list is read from its open API, no key', async () => {
+  const http = cloud([
+    {
+      match: '/products/?page_size=250',
+      json: {
+        count: 2,
+        results: [
+          {
+            code: 'AGILE-24-10-01',
+            direction: 'IMPORT',
+            display_name: 'Agile Octopus',
+            is_variable: true,
+          },
+          {
+            code: 'OUTGOING-VAR-24-06-17',
+            direction: 'EXPORT',
+            display_name: 'Outgoing Octopus',
+            is_variable: true,
+          },
+        ],
+      },
+    },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore(null), http });
+  const found = await client.supplierTariffs({ supplier: 'octopus', region: 'H' });
+  assert.equal(found.supplier.name, 'Octopus Energy');
+  assert.equal(found.region, 'H');
+  assert.deepEqual(found.tariffs.map((product) => product.code), [
+    'AGILE-24-10-01',
+    'OUTGOING-VAR-24-06-17',
+  ]);
+  assert.deepEqual(found.tariffs.map((product) => product.direction), ['import', 'export']);
+  assert.equal(http.calls.length, 1);
+  assert.ok(http.calls[0].startsWith('https://api.octopus.energy/v1/products/'));
+});
+
+test('supplier rates: the published windows become slots and the newest price wins', async () => {
+  const http = cloud([
+    {
+      match: '/standard-unit-rates/',
+      json: {
+        results: [
+          { valid_from: '2024-06-17T04:30:00Z', valid_to: '2024-06-17T00:30:00Z', value_inc_vat: 9.5 },
+          { valid_from: '2024-06-17T00:30:00Z', valid_to: '2024-06-17T04:30:00Z', value_inc_vat: 8.95 },
+          { valid_from: '2025-01-01T00:30:00Z', valid_to: '2025-01-01T04:30:00Z', value_inc_vat: 7.5 },
+        ],
+      },
+    },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore(null), http });
+  const found = await client.supplierRates({ supplier: 'octopus', region: 'H', code: 'go-var-24-06-17' });
+  assert.equal(found.code, 'GO-VAR-24-06-17');
+  assert.deepEqual(found.slots, [
+    { from: '00:30', to: '04:30', pencePerKwh: 7.5 },
+    { from: '04:30', to: '00:30', pencePerKwh: 9.5 },
+  ]);
+  assert.ok(
+    http.calls[0].includes(
+      '/products/GO-VAR-24-06-17/electricity-tariffs/E-1R-GO-VAR-24-06-17-H/standard-unit-rates/'
+    )
+  );
+});
+
+test('supplier: an unknown supplier, a bad region or no tariff is refused before any call', async () => {
+  const http = cloud([]);
+  const client = createGivEnergyClient({ secrets: secretStore(null), http });
+  await assert.rejects(() => client.supplierTariffs({ supplier: 'npower' }), /no open tariff Helios can read/);
+  await assert.rejects(
+    () => client.supplierRates({ supplier: 'octopus', region: 'Z', code: 'X' }),
+    /one letter, A to P/
+  );
+  await assert.rejects(() => client.supplierRates({ supplier: 'octopus', code: '' }), /Pick one of the supplier/);
+  assert.equal(http.calls.length, 0);
+});
+
+test('supplier rates: more windows than Helios prices are refused', async () => {
+  const rows = Array.from({ length: 9 }, (unused, index) => ({
+    valid_from: `2024-06-17T${String(index * 2).padStart(2, '0')}:00:00Z`,
+    valid_to: `2024-06-17T${String(index * 2 + 1).padStart(2, '0')}:30:00Z`,
+    value_inc_vat: 20 + index,
+  }));
+  const http = cloud([{ match: '/standard-unit-rates/', json: { results: rows } }]);
+  const client = createGivEnergyClient({ secrets: secretStore(null), http });
+  await assert.rejects(
+    () => client.supplierRates({ supplier: 'octopus', region: 'H', code: 'AGILE-24-10-01' }),
+    /9 windows a day/
+  );
+});

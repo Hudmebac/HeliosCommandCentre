@@ -8,6 +8,23 @@ import { api } from '../api.js';
 import { toast, field, confirmDialog } from '../ui.js';
 
 const AUTO_REFRESH_MS = 60000;
+/** Octopus region letters, as the supplier publishes them. */
+const SUPPLIER_REGIONS = [
+  ['A', 'Eastern England'],
+  ['B', 'East Midlands'],
+  ['C', 'London'],
+  ['D', 'Merseyside and North Wales'],
+  ['E', 'West Midlands'],
+  ['F', 'North Eastern England'],
+  ['G', 'North Western England'],
+  ['H', 'Southern England'],
+  ['J', 'South Eastern England'],
+  ['K', 'South Western England'],
+  ['L', 'Northern Scotland'],
+  ['M', 'Southern Scotland'],
+  ['N', 'South Wales'],
+  ['P', 'Yorkshire'],
+];
 
 function kv(label, value, unit) {
   const empty = value === null || value === undefined || value === '';
@@ -56,7 +73,28 @@ export function render(host, app) {
   let localChargeDraft = { start: '', end: '', enabled: false, targetSoc: '' };
   let publishInfo = null;
   const blankSlot = () => ({ name: '', from: '', to: '', pencePerKwh: '', kwh: '' });
+  const blankSupplier = () => ({
+    id: 'octopus',
+    name: 'Octopus Energy',
+    region: 'H',
+    importCode: '',
+    exportCode: '',
+  });
+  /* The supplier and the chosen tariffs are sourced: a saved value is kept,
+     and a missing one falls back to Octopus in Southern England. */
+  const savedSupplier = (raw) => {
+    const saved = raw && typeof raw === 'object' ? raw : {};
+    const base = blankSupplier();
+    return {
+      id: String(saved.id || base.id),
+      name: String(saved.name || base.name),
+      region: String(saved.region || base.region).toUpperCase(),
+      importCode: String(saved.importCode || ''),
+      exportCode: String(saved.exportCode || ''),
+    };
+  };
   const tariffDefaults = () => ({
+    supplier: blankSupplier(),
     standingPencePerDay: '',
     from: '',
     to: '',
@@ -72,6 +110,7 @@ export function render(host, app) {
       Array.isArray(list) && list.length ? list.map((slot) => Object.assign(blankSlot(), slot)) : null;
     if (Array.isArray(saved.import) || Array.isArray(saved.export)) {
       return {
+        supplier: savedSupplier(saved.supplier),
         standingPencePerDay: saved.standingPencePerDay === undefined ? '' : saved.standingPencePerDay,
         from: saved.from || '',
         to: saved.to || '',
@@ -91,6 +130,7 @@ export function render(host, app) {
       imports.push({ from: '', to: '', pencePerKwh: standard, kwh: saved.importKwh || '' });
     }
     return {
+      supplier: savedSupplier(saved.supplier),
       standingPencePerDay: saved.standingPencePerDay === undefined ? '' : saved.standingPencePerDay,
       from: saved.from || '',
       to: saved.to || '',
@@ -112,6 +152,9 @@ export function render(host, app) {
   if (!tariff.from) tariff.from = dayStamp(new Date());
   if (!tariff.to) tariff.to = dayStamp(new Date());
   let tariffResult = null;
+  let supplierChoices = null;
+  let supplierBusy = false;
+  let supplierError = '';
   let evPowerDraft = '';
   let evSessionDraft = '';
 
@@ -785,6 +828,74 @@ export function render(host, app) {
     draw();
   }
 
+  /** The supplier's tariff list, read from its open API: no key, no call. */
+  async function findSupplierTariffs() {
+    if (supplierBusy) return;
+    supplierBusy = true;
+    supplierError = '';
+    try {
+      supplierChoices = await api.givenergy.supplierTariffs({
+        supplier: tariff.supplier.id,
+        region: tariff.supplier.region,
+      });
+      toast(`The supplier published ${supplierChoices.tariffs.length} tariffs.`, 'ok');
+    } catch (error) {
+      supplierChoices = null;
+      supplierError = error.message;
+      toast(error.message, 'error');
+    } finally {
+      supplierBusy = false;
+      if (!disposed) draw();
+    }
+  }
+
+  /** The supplier publishes the windows and prices: the rates fill the slots
+      and stay the user's to edit, and Save tariff stores them. */
+  async function readSupplierRates() {
+    if (supplierBusy) return;
+    if (!tariff.supplier.importCode) {
+      toast('Pick the import tariff first.', 'error');
+      return;
+    }
+    supplierBusy = true;
+    supplierError = '';
+    const filled = (slots) =>
+      slots.map((slot) => ({
+        name: '',
+        from: slot.from,
+        to: slot.to,
+        pencePerKwh: slot.pencePerKwh,
+        kwh: '',
+      }));
+    try {
+      const incoming = await api.givenergy.supplierRates({
+        supplier: tariff.supplier.id,
+        region: tariff.supplier.region,
+        code: tariff.supplier.importCode,
+      });
+      tariff.import = filled(incoming.slots);
+      if (tariff.supplier.exportCode) {
+        const outgoing = await api.givenergy.supplierRates({
+          supplier: tariff.supplier.id,
+          region: tariff.supplier.region,
+          code: tariff.supplier.exportCode,
+        });
+        tariff.export = filled(outgoing.slots);
+      }
+      tariffResult = null;
+      toast(
+        `${incoming.code} filled ${tariff.import.length} import slot${tariff.import.length === 1 ? '' : 's'}. Edit the rates, then Save tariff.`,
+        'ok'
+      );
+    } catch (error) {
+      supplierError = error.message;
+      toast(error.message, 'error');
+    } finally {
+      supplierBusy = false;
+      if (!disposed) draw();
+    }
+  }
+
   /** The quick period selectors: weeks run from Sunday, as the label says. */
   function choosePeriod(id) {
     const day = 24 * 60 * 60 * 1000;
@@ -1069,6 +1180,108 @@ export function render(host, app) {
         )
       );
     };
+    /* The supplier, the chosen tariffs and the rates are sourced from the
+       supplier's own open API; the rates stay editable and are saved. */
+    const supplierCard = () => {
+      const supplier = tariff.supplier;
+      const products = (direction) =>
+        supplierChoices ? supplierChoices.tariffs.filter((product) => product.direction === direction) : [];
+      const tariffSelect = (direction, key) => {
+        const saved = supplier[key] || '';
+        const known = products(direction);
+        const options =
+          saved && !known.some((product) => product.code === saved)
+            ? [{ code: saved, name: `${saved} (not published now)` }].concat(known)
+            : known;
+        return h(
+          'select',
+          {
+            style: { width: '100%' },
+            onchange: (event) => {
+              tariff.supplier[key] = event.target.value;
+              draw();
+            },
+          },
+          h('option', { value: '' }, direction === 'import' ? 'Pick an import tariff' : 'No export tariff'),
+          ...options.map((product) =>
+            h(
+              'option',
+              { value: product.code, selected: saved === product.code },
+              product.name === product.code ? product.name : `${product.name} · ${product.code}`
+            )
+          )
+        );
+      };
+      return h(
+        'div',
+        { class: 'panel' },
+        h(
+          'div',
+          { class: 'panel-head' },
+          h('h2', null, 'Supplier and tariff'),
+          h('span', { class: 'hint' }, supplierBusy ? 'reading…' : 'sourced from the supplier')
+        ),
+        h(
+          'div',
+          { class: 'panel-body stack' },
+          h(
+            'div',
+            { class: 'widget-actions' },
+            h('span', { class: 'hint' }, 'Supplier'),
+            h('span', { class: 'mono' }, supplier.name),
+            h(
+              'button',
+              { class: 'ghost', onclick: () => findSupplierTariffs() },
+              supplierChoices ? 'Find the tariffs again' : 'Find the tariffs'
+            ),
+            h(
+              'span',
+              { class: 'hint' },
+              supplierChoices
+                ? `${supplierChoices.tariffs.length} tariffs published`
+                : 'the supplier’s open API needs no key'
+            )
+          ),
+          h(
+            'div',
+            {
+              class: 'widget-actions',
+              style: {
+                display: 'grid',
+                'grid-template-columns': 'minmax(0, 1fr) repeat(2, minmax(0, 1.2fr))',
+                gap: '10px',
+                'align-items': 'end',
+              },
+            },
+            field(
+              'Region',
+              h(
+                'select',
+                {
+                  style: { width: '100%' },
+                  onchange: (event) => {
+                    tariff.supplier.region = event.target.value;
+                    draw();
+                  },
+                },
+                ...SUPPLIER_REGIONS.map(([letter, name]) =>
+                  h('option', { value: letter, selected: supplier.region === letter }, `${letter} · ${name}`)
+                )
+              )
+            ),
+            field('Import tariff', tariffSelect('import', 'importCode')),
+            field('Export tariff', tariffSelect('export', 'exportCode'))
+          ),
+          h(
+            'div',
+            { class: 'widget-actions' },
+            h('button', { class: 'primary', onclick: () => readSupplierRates() }, 'Read the rates'),
+            h('span', { class: 'hint' }, 'the rates fill the slots below and stay yours to edit and save')
+          ),
+          supplierError ? h('div', { class: 'widget-error' }, supplierError) : null
+        )
+      );
+    };
     const result = tariffResult;
     const todayKnown = today.gridImport !== undefined || today.gridExport !== undefined;
     return h(
@@ -1092,6 +1305,7 @@ export function render(host, app) {
           { class: 'hint' },
           'Enter the import and export tariffs as named time slots with a rate; the usage per slot is read from the half-hourly flows, or from today’s readings in an all-day slot. Nothing above the cloud line spends a call.'
         ),
+        supplierCard(),
         ...slots('import', 'Import'),
         ...slots('export', 'Export'),
         h(

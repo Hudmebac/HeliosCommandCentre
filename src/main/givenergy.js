@@ -1260,6 +1260,129 @@ function createGivEnergyClient(options) {
     };
   }
 
+  /* ------------------------------------------------------------ supplier
+     The published tariffs come from the supplier's own open API: Octopus
+     needs no key, so the supplier, its tariff list and the rates cost no
+     GivEnergy call. The rates land in the slots and stay editable, and
+     Save tariff stores them. */
+
+  const SUPPLIERS = [
+    { id: 'octopus', name: 'Octopus Energy', base: 'https://api.octopus.energy/v1' },
+  ];
+  /** Octopus region letters, as the supplier publishes them. */
+  const SUPPLIER_REGIONS = [
+    ['A', 'Eastern England'],
+    ['B', 'East Midlands'],
+    ['C', 'London'],
+    ['D', 'Merseyside and North Wales'],
+    ['E', 'West Midlands'],
+    ['F', 'North Eastern England'],
+    ['G', 'North Western England'],
+    ['H', 'Southern England'],
+    ['J', 'South Eastern England'],
+    ['K', 'South Western England'],
+    ['L', 'Northern Scotland'],
+    ['M', 'Southern Scotland'],
+    ['N', 'South Wales'],
+    ['P', 'Yorkshire'],
+  ];
+
+  function supplierOf(values) {
+    const input = values && typeof values === 'object' ? values : {};
+    const wanted = String(input.supplier || 'octopus').trim().toLowerCase();
+    const supplier = SUPPLIERS.find(
+      (entry) => entry.id === wanted || entry.name.toLowerCase() === wanted
+    );
+    if (!supplier) {
+      throw new Error(`${input.supplier} publishes no open tariff Helios can read; Octopus Energy does.`);
+    }
+    const region = String(input.region || 'H').trim().toUpperCase();
+    if (!SUPPLIER_REGIONS.some(([letter]) => letter === region)) {
+      throw new Error('The region is one letter, A to P, as the supplier publishes it (H is Southern England).');
+    }
+    return { supplier, region };
+  }
+
+  /** The supplier's tariff list: the actual choice of tariff, sourced. */
+  async function supplierTariffs(values) {
+    const { supplier, region } = supplierOf(values);
+    const reply = await http.getJson(`${supplier.base}/products/?page_size=250`, {
+      headers: { accept: 'application/json' },
+      timeoutMs: REQUEST_TIMEOUT_MS,
+    });
+    if (!reply.ok) throw new Error(reply.error || `HTTP ${reply.status} from the supplier.`);
+    const rows = reply.json && Array.isArray(reply.json.results) ? reply.json.results : [];
+    const tariffs = rows
+      .filter((product) => product && /^[A-Z0-9-]+$/i.test(String(product.code || '')))
+      .map((product) => ({
+        code: String(product.code),
+        name: String(product.display_name || product.full_name || product.code),
+        direction: String(product.direction || '').toLowerCase() === 'export' ? 'export' : 'import',
+        variable: product.is_variable === true,
+        green: product.is_green === true,
+      }))
+      .sort((one, two) => (one.name === two.name ? 0 : one.name < two.name ? -1 : 1));
+    if (!tariffs.length) throw new Error('The supplier published no tariffs Helios could read.');
+    return {
+      ok: true,
+      supplier: { id: supplier.id, name: supplier.name },
+      region,
+      regions: SUPPLIER_REGIONS.map(([letter, name]) => ({ letter, name })),
+      tariffs,
+    };
+  }
+
+  /** The tariff's published windows and prices, newest price per window. */
+  async function supplierRates(values) {
+    const { supplier, region } = supplierOf(values);
+    const code = String((values && values.code) || '').trim().toUpperCase();
+    if (!/^[A-Z0-9-]+$/.test(code)) throw new Error('Pick one of the supplier’s tariffs first.');
+    const tariffCode = `E-1R-${code}-${region}`;
+    const reply = await http.getJson(
+      `${supplier.base}/products/${encodeURIComponent(code)}/electricity-tariffs/${tariffCode}/standard-unit-rates/?page_size=100`,
+      { headers: { accept: 'application/json' }, timeoutMs: REQUEST_TIMEOUT_MS }
+    );
+    if (!reply.ok) {
+      throw new Error(
+        reply.status === 404
+          ? `The supplier published no rates for ${code} in region ${region}.`
+          : reply.error || `HTTP ${reply.status} from the supplier.`
+      );
+    }
+    const rows = reply.json && Array.isArray(reply.json.results) ? reply.json.results : [];
+    if (!rows.length) throw new Error(`The supplier published no rates for ${code} in region ${region}.`);
+    /* valid_from and valid_to name the window within a day; the newest
+       valid_from for a window is the price that stands today. */
+    const newest = new Map();
+    for (const row of rows) {
+      const from = clockMinutes(String((row && row.valid_from) || '').slice(11, 16));
+      const to = row && row.valid_to ? clockMinutes(String(row.valid_to).slice(11, 16)) : null;
+      const price = finite(row && row.value_inc_vat);
+      if (from === null || price === null || price < 0) continue;
+      const key = `${from}|${to}`;
+      const valid = String((row && row.valid_from) || '');
+      const known = newest.get(key);
+      if (!known || valid > known.valid) {
+        newest.set(key, {
+          valid,
+          from: formatClock(from),
+          to: to === null ? '' : formatClock(to),
+          pencePerKwh: Math.round(price * 100) / 100,
+        });
+      }
+    }
+    const slots = Array.from(newest.values())
+      .sort((one, two) => (one.from < two.from ? -1 : one.from > two.from ? 1 : 0))
+      .map(({ from, to, pencePerKwh }) => ({ from, to, pencePerKwh }));
+    if (!slots.length) throw new Error(`The supplier published no window Helios could read for ${code}.`);
+    if (slots.length > MAX_TARIFF_SLOTS) {
+      throw new Error(
+        `${code} prices ${slots.length} windows a day; Helios prices at most ${MAX_TARIFF_SLOTS}. Enter the rates by hand.`
+      );
+    }
+    return { ok: true, supplier: supplier.name, region, code, slots };
+  }
+
   async function read() {
     const fetchedAt = new Date().toISOString();
 
@@ -1498,6 +1621,8 @@ function createGivEnergyClient(options) {
     publishCost,
     tariffCost,
     flowUsage,
+    supplierTariffs,
+    supplierRates,
   };
 }
 
