@@ -26,6 +26,7 @@ const { createStore } = require('./store');
 const { createAuditLog } = require('./audit');
 const { createSecretStore } = require('./secrets');
 const { createGivEnergyClient } = require('./givenergy');
+const { createPortalReader } = require('./givenergy-portal');
 const { createAuth } = require('./authz');
 const { createPluginRegistry } = require('./plugins/registry');
 const { createMqttManager } = require('./mqtt-manager');
@@ -168,7 +169,20 @@ async function boot() {
       if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
     }
   };
-  const givenergy = createGivEnergyClient({ secrets, http, log, store, emit: emitToWindows });
+  const portal = createPortalReader({
+    partition: 'persist:givenergy-portal',
+    log,
+    electron: require('electron'),
+  });
+  const givenergy = createGivEnergyClient({
+    secrets,
+    http,
+    log,
+    store,
+    emit: emitToWindows,
+    usagePath: path.join(paths.DATA_DIR, 'givenergy-usage.json'),
+    portal,
+  });
   const telemetryListeners = [];
   const telemetry = createTelemetry({
     store,
@@ -247,10 +261,19 @@ async function boot() {
 
   telemetry.setIntervalMs(state0.settings.telemetryIntervalMs);
   telemetry.start(state0.settings.telemetryIntervalMs);
+
+  /* The half-hourly log behind the tariff's split by slot: one LAN sample every
+     five minutes, which costs no cloud call. Only a configured inverter address
+     is sampled, so an unpaired console does not sweep the network on a timer. */
+  const usageTimer = setInterval(() => {
+    givenergy.sampleLocal().catch(() => {});
+  }, 5 * 60 * 1000);
+  if (typeof usageTimer.unref === 'function') usageTimer.unref();
+  setTimeout(() => givenergy.sampleLocal().catch(() => {}), 8000);
   if (state0.settings.allowUserPlugins) {
     log(`user plugins enabled: ${registryHolder.current.diagnostics().loaded}`);
   }
-  services = { store, telemetry, mqtt, registryHolder, alexaAccount };
+  services = { store, telemetry, mqtt, registryHolder, alexaAccount, usageTimer, portal };
   return container;
 }
 
@@ -327,6 +350,8 @@ if (!app.requestSingleInstanceLock() && !isSmoke) {
 
   app.on('before-quit', () => {
     if (services) {
+      clearInterval(services.usageTimer);
+      services.portal.close();
       services.telemetry.stop();
       services.mqtt.closeAll();
       services.alexaAccount.stop();

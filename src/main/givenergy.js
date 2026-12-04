@@ -13,6 +13,7 @@
  */
 const defaultHttp = require('./http');
 const modbus = require('./givenergy-modbus');
+const { createUsageLog, dayOf } = require('./givenergy-usage');
 
 const API_BASE = 'https://api.givenergy.cloud/v1';
 const SECRET_ID = 'givenergy-api-key';
@@ -89,6 +90,11 @@ function createGivEnergyClient(options) {
   const store = opts.store || null;
   const localReader = opts.local || modbus;
   const log = opts.log || (() => {});
+  /* Half-hourly usage kept from the LAN counters, one file in the data folder. */
+  const usage = opts.usage || createUsageLog({ file: opts.usagePath || null });
+  /* The portal's own internal API, read with the panel's sign-in: no token. */
+  const portal = opts.portal || null;
+  let lastSerial = '';
   /* Progress reaches the renderer through the window's own webContents. */
   const emit = (payload) => {
     if (typeof opts.emit !== 'function') return;
@@ -1186,6 +1192,22 @@ function createGivEnergyClient(options) {
      slot is real instead of entered. Any failure leaves the entered usage. */
 
   async function flowUsage(values) {
+    const input = values && typeof values === 'object' ? values : {};
+    /* The console's own log first: it costs nothing and needs no key. */
+    const local = localUsage(input);
+    if (local.complete) return local;
+    /* The portal is free and needs no key, so it is tried before the cloud. */
+    const viaPortal = await portalUsage(input);
+    if (viaPortal) return viaPortal;
+    try {
+      return await flowUsageFromCloud(input);
+    } catch (error) {
+      if (local.points > 0) return local;
+      throw error;
+    }
+  }
+
+  async function flowUsageFromCloud(values) {
     requireAllowance('the half-hourly read');
     const key = requireKey();
     const input = values && typeof values === 'object' ? values : {};
@@ -1566,6 +1588,190 @@ function createGivEnergyClient(options) {
     return { ok: true, supplier: supplier.name, region, code, slots };
   }
 
+  /** The serial the portal route needs, from either reading. */
+  function rememberSerial(inverter) {
+    const serial = inverter && typeof inverter === 'object' ? inverter.serial : inverter;
+    if (serial && typeof serial === 'string') lastSerial = serial.trim();
+  }
+
+  /**
+   * The split by slot from the portal's own internal API, which the portal panel
+   * is already signed in to: no token, no allowance. The portal answers each
+   * day with minute rows of cumulative counters, so the change between two rows
+   * is the usage of the half hour it fell in. Null when the portal cannot
+   * answer, so the cloud read can still be tried.
+   */
+  async function portalUsage(values) {
+    if (!portal) return null;
+    const input = values && typeof values === 'object' ? values : {};
+    const from = dateOf(input.from);
+    const to = dateOf(input.to);
+    if (!from || !to) return null;
+    const imports = tariffSlots(input.import, 'Import');
+    const exportsNow = tariffSlots(input.export, 'Export');
+    if (!imports.length) return null;
+    const serial = lastSerial || '';
+    if (!serial) return null;
+    const days = Math.round((to - from) / DAY_MS) + 1;
+    const importKwh = imports.map(() => 0);
+    const exportKwh = exportsNow.map(() => 0);
+    let importedKwh = 0;
+    let exportedKwh = 0;
+    let uncoveredKwh = 0;
+    let points = 0;
+    for (let offset = 0; offset < days; offset += 1) {
+      const date = new Date(from.getTime() + offset * DAY_MS).toISOString().slice(0, 10);
+      let rows;
+      try {
+        rows = await portal.data({ serial, date });
+      } catch (error) {
+        log(`givenergy: the portal read fell back (${error.message})`);
+        return null;
+      }
+      if (!rows.length) return null;
+      rows = rows.slice().sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+      let previous = null;
+      for (const row of rows) {
+        const imported = Number(row && row.imported);
+        const exported = Number(row && row.exported);
+        const minutes = clockMinutes(String((row && row.time) || '').slice(11, 16));
+        if (previous && minutes !== null && Number.isFinite(imported) && Number.isFinite(exported)) {
+          const gainedImport = imported - previous.imported;
+          const gainedExport = exported - previous.exported;
+          if (gainedImport >= 0 && gainedExport >= 0) {
+            points += 1;
+            if (gainedImport > 0) {
+              importedKwh += gainedImport;
+              const index = imports.findIndex((slot) => inSlot(minutes, slot.window));
+              if (index === -1) uncoveredKwh += gainedImport;
+              else importKwh[index] += gainedImport;
+            }
+            if (gainedExport > 0) {
+              exportedKwh += gainedExport;
+              const index = exportsNow.findIndex((slot) => inSlot(minutes, slot.window));
+              if (index !== -1) exportKwh[index] += gainedExport;
+            }
+          }
+        }
+        previous = { imported, exported };
+      }
+    }
+    const rounded = (value) => Math.round(value * 100) / 100;
+    return {
+      ok: true,
+      source: 'portal',
+      days,
+      points,
+      importKwh: importKwh.map(rounded),
+      exportKwh: exportKwh.map(rounded),
+      importedKwh: rounded(importedKwh),
+      exportedKwh: rounded(exportedKwh),
+      uncoveredKwh: rounded(uncoveredKwh),
+      complete: true,
+      coverage: [],
+      note: 'Read from the GivEnergy portal with its own sign-in: no token, no call.',
+    };
+  }
+
+  /** One LAN reading's today totals go into the half-hourly log. */
+  function recordLocalSample(today) {
+    if (!today || !usage) return false;
+    try {
+      return usage.record({ at: new Date(), gridImport: today.gridImport, gridExport: today.gridExport });
+    } catch (error) {
+      log(`givenergy: usage sample skipped (${error.message})`);
+      return false;
+    }
+  }
+
+  /** One sample for the half-hourly log: LAN only, so no token and no call. */
+  async function sampleLocal() {
+    const host = localHostSetting();
+    if (!host) return { ok: false, error: 'No inverter address is set, so the console cannot sample it.' };
+    const local = await localReader.readLocal({ host, log });
+    if (!local.ok || !local.today) return { ok: false, error: local.error || 'The inverter sent no today totals.' };
+    return { ok: true, recorded: recordLocalSample(local.today), today: local.today, host };
+  }
+
+  /**
+   * The split by slot from the console's own half-hourly log: every LAN reading
+   * since the day began, so it costs nothing. Days the log never saw are
+   * reported as partial rather than filled with a guess.
+   */
+  function localUsage(values) {
+    const input = values && typeof values === 'object' ? values : {};
+    /* The log's days are local calendar days, the same day the inverter's
+       counters belong to, so the dates are read in local time here too. */
+    const dayStart = (raw) => {
+      const text = String(raw || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
+      const at = new Date(Number(text.slice(0, 4)), Number(text.slice(5, 7)) - 1, Number(text.slice(8, 10)));
+      return Number.isFinite(at.getTime()) ? at : null;
+    };
+    const start = dayStart(input.from);
+    const end = dayStart(input.to);
+    if (!start || !end) throw new Error('The split by slot needs a from and a to date, as YYYY-MM-DD.');
+    const days = Math.round((end - start) / DAY_MS) + 1;
+    if (days < 1) throw new Error('The period ends before it starts.');
+    if (days > 31) {
+      throw new Error(`The split by slot covers at most 31 days at a time (${days} asked); narrow the period.`);
+    }
+    const imports = tariffSlots(input.import, 'Import');
+    const exportsNow = tariffSlots(input.export, 'Export');
+    if (!imports.length) throw new Error('Give the import tariff a slot, so the usage has somewhere to land.');
+    const importKwh = imports.map(() => 0);
+    const exportKwh = exportsNow.map(() => 0);
+    let importedKwh = 0;
+    let exportedKwh = 0;
+    let uncoveredKwh = 0;
+    let points = 0;
+    const coverage = [];
+    for (let offset = 0; offset < days; offset += 1) {
+      const date = dayOf(new Date(start.getFullYear(), start.getMonth(), start.getDate() + offset));
+      coverage.push(Object.assign({ date }, usage.coverage(date)));
+      for (const half of usage.halfHours(date)) {
+        if (!half.known) continue;
+        points += 1;
+        const minutes = clockMinutes(half.from);
+        if (minutes === null) continue;
+        if (half.importKwh > 0) {
+          importedKwh += half.importKwh;
+          const index = imports.findIndex((slot) => inSlot(minutes, slot.window));
+          if (index === -1) uncoveredKwh += half.importKwh;
+          else importKwh[index] += half.importKwh;
+        }
+        if (half.exportKwh > 0) {
+          exportedKwh += half.exportKwh;
+          const index = exportsNow.findIndex((slot) => inSlot(minutes, slot.window));
+          if (index !== -1) exportKwh[index] += half.exportKwh;
+        }
+      }
+    }
+    const pence = (value) => Math.round(value * 100) / 100;
+    const short = coverage.filter((day) => day.share < 0.995).map((day) => day.date);
+    const complete = points > 0 && !short.length;
+    const missingKwh = coverage.reduce((sum, day) => {
+      if (day.totalKwh === null || day.totalKwh === undefined) return sum;
+      return sum + Math.max(0, Number(day.totalKwh) - Number(day.importedKwh));
+    }, 0);
+    return {
+      ok: true,
+      source: 'local',
+      days,
+      points,
+      importKwh: importKwh.map(pence),
+      exportKwh: exportKwh.map(pence),
+      importedKwh: pence(importedKwh),
+      exportedKwh: pence(exportedKwh),
+      uncoveredKwh: pence(uncoveredKwh),
+      complete,
+      coverage,
+      note: complete
+        ? 'Read from the inverter over the LAN: no cloud call, no key.'
+        : `The console's own log covers ${short.join(', ') || 'part'} only — ${pence(missingKwh)} kWh of the inverter's day was not seen. The cloud read fills the rest after the allowance resets.`,
+    };
+  }
+
   async function read() {
     const fetchedAt = new Date().toISOString();
 
@@ -1581,6 +1787,8 @@ function createGivEnergyClient(options) {
     }
     if (local.ok) {
       if (local.discovered && local.host) rememberLocalHost(local.host);
+      rememberSerial(local.inverter);
+      recordLocalSample(local.today);
       return local;
     }
     const localError = local.error;
@@ -1602,6 +1810,7 @@ function createGivEnergyClient(options) {
       if (!account.ok) return { ok: false, configured: true, fetchedAt, localError, error: account.error };
 
       const serial = account.serial;
+      lastSerial = serial;
       const system = await get(key, `/inverter/${encodeURIComponent(serial)}/system-data/latest`);
       if (!system.ok || !system.json || !system.json.data) {
         if (system.status === 401 || system.status === 403) recordVerification(false, describeFailure(system));
@@ -1804,6 +2013,9 @@ function createGivEnergyClient(options) {
     publishCost,
     tariffCost,
     flowUsage,
+    localUsage,
+    portalUsage,
+    sampleLocal,
     supplierTariffs,
     supplierRates,
     suppliers,

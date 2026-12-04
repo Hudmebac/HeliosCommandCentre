@@ -164,6 +164,8 @@ export function render(host, app) {
   let supplierListFor = '';
   /* Set while the kWh is typed by hand because the cloud cannot be read. */
   let manualKwh = false;
+  /* Where the last slot kWh came from, shown above the report. */
+  let usageNote = '';
   let evPowerDraft = '';
   let evSessionDraft = '';
 
@@ -1022,14 +1024,6 @@ export function render(host, app) {
   /** Real half-hourly flows fill the usage of each slot; a refused read
       leaves the slots exactly as they were. */
   async function useFlows() {
-    const spent = allowanceSpent();
-    if (spent) {
-      toast(
-        `The cloud allowance is spent until ${allowanceClock(spent)}: the half-hourly read is not attempted. Today’s readings from the local inverter are free.`,
-        'error'
-      );
-      return;
-    }
     try {
       manualKwh = false;
       const usage = await api.givenergy.flows({
@@ -1048,17 +1042,25 @@ export function render(host, app) {
       }
       const uncovered =
         usage.uncoveredKwh > 0 ? ` ${usage.uncoveredKwh} kWh fell outside every import slot.` : '';
+      usageNote = usage.note || '';
       toast(
         `${usage.points} half-hourly points: ${usage.importedKwh} kWh in, ${usage.exportedKwh} kWh out.${uncovered}`,
-        uncovered ? 'error' : 'ok'
+        uncovered || usage.complete === false ? 'error' : 'ok'
       );
       await calculateTariff();
     } catch (error) {
-      const local =
-        /allowance|429|rate-limited/i.test(error.message) && latest && latest.ok
-          ? ' Today’s readings come from the local inverter above, free.'
-          : '';
-      toast(`${error.message} The slots you entered are unchanged.${local}`, 'error');
+      const spent = allowanceSpent();
+      if (spent) {
+        /* Nothing to read and nothing logged: the slot kWh is typed instead. */
+        manualKwh = true;
+        toast(
+          `No half-hourly read: ${error.message} Type today’s kWh in each slot, or wait until ${allowanceClock(spent)}.`,
+          'error'
+        );
+        draw();
+        return;
+      }
+      toast(`${error.message} The slots you entered are unchanged.`, 'error');
     }
   }
 
@@ -1572,7 +1574,7 @@ export function render(host, app) {
                   )
                 : null,
               h('button', { class: 'ghost', onclick: () => useFlows() }, 'Use half-hourly flows'),
-              h('span', { class: 'hint' }, 'flows cost 1 call'),
+              h('span', { class: 'hint' }, 'free from the LAN log; 1 call for days it never saw'),
               h('button', { class: 'primary', onclick: () => calculateTariff() }, 'Calculate cost'),
               h('button', { class: 'ghost', onclick: () => saveTariff() }, 'Save tariff')
             )
@@ -1591,6 +1593,7 @@ export function render(host, app) {
                 stat('Standing', `£${(result.standingPence / 100).toFixed(2)}`, `${result.days} day${result.days === 1 ? '' : 's'}`),
                 stat('Effective', `${result.effectivePencePerKwh}p`, 'per kWh imported')
               ),
+              usageNote ? h('div', { class: 'hint' }, usageNote) : null,
               report('Import at each rate', result.importLines, 'Nothing was read for these slots yet.', 'Cost'),
               report('Export at each rate', result.exportLines, 'No export slot: nothing is credited.', 'Value'),
               h(
