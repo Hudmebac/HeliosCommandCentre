@@ -1388,83 +1388,56 @@ const RENDERERS = {
   },
 
   skyinput(body, widget, ctx) {
-    const badge = h('span', { class: 'badge unknown' }, 'checking');
+    const inputBadge = h('span', { class: 'badge unknown' }, 'checking');
     const headline = h('div', { class: 'big-value' }, '—');
-    const puck = h('div', { class: 'kv' }, h('span', 'Puck'), h('span', '—'));
     const front = h('div', { class: 'kv' }, h('span', 'TV'), h('span', '—'));
-    const note = h('div', { class: 'hint' }, 'Reading the TV input…');
+    const puck = h('div', { class: 'kv' }, h('span', 'Puck'), h('span', '—'));
+    const unitsBadge = h('span', { class: 'badge unknown' }, '—');
+    const rows = h('div', {
+      class: 'stack',
+      style: { gap: '3px', flex: '1', 'overflow-y': 'auto', 'min-height': '0' },
+    });
+    const note = h('div', { class: 'hint' }, 'Reading the TV input and the Sky inventory…');
+    const scanButton = h('button', { type: 'button', class: 'mini-btn' }, 'Scan');
     const el = h(
       'div',
-      { class: 'stack', style: { gap: '5px', height: '100%' } },
+      { class: 'stack', style: { gap: '4px', height: '100%' } },
       h(
         'div',
         { style: { display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' } },
-        h('span', { class: 'hint' }, 'Input'),
-        badge
+        h('span', { class: 'hint' }, 'Sky'),
+        inputBadge
       ),
       headline,
       front,
       puck,
-      note
-    );
-    const stop = poll(async () => {
-      const result = await ctx.api.sky.now(widget.config.skyHost || undefined);
-      if (!result || !result.ok) {
-        badge.className = 'badge offline';
-        badge.textContent = 'unknown';
-        headline.textContent = '—';
-        front.lastChild.textContent = '—';
-        puck.lastChild.textContent = result && result.sky && result.sky.online ? 'online' : 'no answer';
-        note.textContent = truncate((result && result.error) || 'The television did not answer', 110);
-        return;
-      }
-      const on = Boolean(result.onSkyInput);
-      badge.className = `badge ${on ? 'online' : 'unknown'}`;
-      badge.textContent = on ? 'on Sky' : 'not on Sky';
-      headline.replaceChildren(
-        h(
-          'span',
-          { style: { 'font-size': '15px', 'font-weight': '700', opacity: on ? '1' : '0.72' } },
-          on ? 'Sky input' : 'Fire TV'
-        )
-      );
-      front.lastChild.textContent = result.top ? truncate(result.top.name || result.top.package, 26) : 'unknown';
-      puck.lastChild.textContent = result.sky && result.sky.online ? `online · ${result.skyHost}` : `no answer · ${result.skyHost}`;
-      note.textContent = on
-        ? `The set is showing the HDMI input · checked ${timeAgo(result.at)}`
-        : `Showing ${result.top ? result.top.name : 'the Fire TV'} · checked ${timeAgo(result.at)}`;
-    }, Math.max(3, Number(widget.config.refreshSec) || 5) * 1000);
-    return { el, destroy: stop };
-  },
-
-  skylist(body, widget, ctx) {
-    const badge = h('span', { class: 'badge unknown' }, '—');
-    const rows = h('div', { class: 'stack', style: { gap: '4px', flex: '1', 'overflow-y': 'auto', 'min-height': '0' } });
-    const note = h('div', { class: 'hint' }, 'Reading the Sky inventory…');
-    const scanButton = h('button', { type: 'button', class: 'mini-btn' }, 'Scan');
-    const el = h(
-      'div',
-      { class: 'stack', style: { gap: '6px', height: '100%' } },
       h(
         'div',
-        { style: { display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' } },
-        h('span', { class: 'hint' }, 'Sky units'),
-        badge
+        {
+          style: {
+            display: 'flex',
+            'justify-content': 'space-between',
+            'align-items': 'center',
+            'border-top': '1px solid rgba(255, 255, 255, 0.08)',
+            'padding-top': '4px',
+          },
+        },
+        h('span', { class: 'hint' }, 'Units'),
+        h('div', { style: { display: 'flex', gap: '6px', 'align-items': 'center' } }, unitsBadge, scanButton)
       ),
       rows,
-      h(
-        'div',
-        { style: { display: 'flex', gap: '6px', 'align-items': 'center', 'flex-wrap': 'wrap' } },
-        scanButton,
-        note
-      )
+      note
     );
     let busy = false;
-    function draw(inventory) {
+    let lastSweep = '';
+    let lastChecked = '';
+
+    function drawUnits(inventory) {
       const units = (inventory && inventory.units) || [];
       const online = (inventory && inventory.online) || 0;
-      badge.className = `badge ${online ? 'online' : units.length ? 'unknown' : 'offline'}`;
-      badge.textContent = `${online} of ${units.length} on`;
+      lastSweep = (inventory && inventory.lastScanAt) || lastSweep;
+      unitsBadge.className = `badge ${online ? 'online' : units.length ? 'unknown' : 'offline'}`;
+      unitsBadge.textContent = `${online} of ${units.length} on`;
       rows.replaceChildren(
         ...(units.length
           ? units.map((unit) =>
@@ -1484,23 +1457,66 @@ const RENDERERS = {
                 )
               )
             )
-          : [h('div', { class: 'hint' }, 'No Sky unit has been seen yet. Scan while one is on — after that it stays in this list when it goes off.')])
+          : [h('div', { class: 'hint' }, 'No Sky unit seen yet — scan while one is on, then it stays here when it goes off.')])
       );
-      note.textContent = inventory && inventory.lastScanAt
-        ? `Swept ${timeAgo(inventory.lastScanAt)} · units are remembered while off`
-        : 'Units are remembered while off';
     }
+
+    function drawInput(result, inventory) {
+      const units = (inventory && inventory.units) || [];
+      if (!result || !result.ok) {
+        inputBadge.className = 'badge offline';
+        inputBadge.textContent = 'unknown';
+        headline.textContent = '—';
+        front.lastChild.textContent = '—';
+        const known = units.find((unit) => unit.online) || units[0];
+        puck.lastChild.textContent = known ? `${known.name || known.ip} · ${known.online ? 'on' : 'off'}` : 'no unit';
+        note.textContent = truncate((result && result.error) || 'The television did not answer', 110);
+        return;
+      }
+      const on = Boolean(result.onSkyInput);
+      lastChecked = result.at || lastChecked;
+      inputBadge.className = `badge ${on ? 'online' : 'unknown'}`;
+      inputBadge.textContent = on ? 'on Sky' : 'not on Sky';
+      headline.replaceChildren(
+        h(
+          'span',
+          { style: { 'font-size': '15px', 'font-weight': '700', opacity: on ? '1' : '0.72' } },
+          on ? 'On the Sky input' : 'Fire TV'
+        )
+      );
+      front.lastChild.textContent = result.top ? truncate(result.top.name || result.top.package, 26) : 'unknown';
+      /* Prefer the unit the owner pinned, then one the inventory says is on. */
+      const pinned = units.find((unit) => unit.ip === result.skyHost) || units.find((unit) => unit.online);
+      puck.lastChild.textContent = pinned
+        ? `${pinned.name || pinned.ip} · ${pinned.online ? 'on' : 'off'} · ${result.skyHost}`
+        : result.sky && result.sky.online
+          ? `online · ${result.skyHost}`
+          : `no answer · ${result.skyHost}`;
+      const parts = [on ? 'Showing the HDMI input' : `Showing ${result.top ? result.top.name : 'the Fire TV'}`];
+      if (lastChecked) parts.push(`checked ${timeAgo(lastChecked)}`);
+      if (lastSweep) parts.push(`units swept ${timeAgo(lastSweep)}`);
+      note.textContent = parts.join(' · ');
+    }
+
     async function refresh() {
-      const inventory = await ctx.api.sky.devices().catch(() => null);
-      draw(inventory || { units: [], online: 0 });
+      const [inventory, result] = await Promise.all([
+        ctx.api.sky.devices().catch(() => null),
+        ctx.api.sky.now(widget.config.skyHost || undefined).catch(() => null),
+      ]);
+      drawUnits(inventory || { units: [], online: 0 });
+      drawInput(result, inventory || { units: [] });
     }
+
     scanButton.addEventListener('click', async () => {
       if (busy) return;
       busy = true;
       scanButton.disabled = true;
       note.textContent = 'Sweeping the LAN for Sky units…';
       try {
-        draw(await ctx.api.sky.scan());
+        const inventory = await ctx.api.sky.scan();
+        drawUnits(inventory);
+        const result = await ctx.api.sky.now(widget.config.skyHost || undefined).catch(() => null);
+        drawInput(result, inventory);
       } catch (error) {
         note.textContent = truncate(error.message, 100);
       } finally {
@@ -1508,7 +1524,8 @@ const RENDERERS = {
         scanButton.disabled = false;
       }
     });
-    const stop = poll(refresh, Math.max(10, Number(widget.config.refreshSec) || 30) * 1000);
+
+    const stop = poll(refresh, Math.max(3, Number(widget.config.refreshSec) || 5) * 1000);
     return { el, destroy: stop };
   },
 
