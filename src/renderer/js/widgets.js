@@ -408,12 +408,14 @@ const RENDERERS = {
     if (!device) return { el: ctx.notConfigured('Attach the Fire TV device to this tile'), destroy() {} };
     const image = h('img', { class: 'firetv-frame', alt: `${device.name} screen`, draggable: 'false' });
     const screenNote = h('div', { class: 'hint' }, 'Capturing the screen…');
+    const blankHint = h('div', { class: 'firetv-blank', hidden: true });
+    const showingLine = h('div', { class: 'hint firetv-showing' }, 'Showing: …');
     const statusLine = h('div', { class: 'hint' });
     const appsSelect = h('select', { class: 'firetv-apps', 'aria-label': 'Installed apps' }, h('option', { value: '' }, 'Apps…'));
     const appsButton = h('button', { type: 'button', class: 'mini-btn', title: 'Read the app list again' }, 'Apps');
     const launchButton = h('button', { type: 'button', class: 'primary mini-btn' }, 'Launch');
     const pauseButton = h('button', { type: 'button', class: 'mini-btn', title: 'Pause or resume the screen capture' }, 'Pause');
-    const screenHost = h('div', { class: 'firetv-screen' }, image, screenNote);
+    const screenHost = h('div', { class: 'firetv-screen' }, image, blankHint, screenNote);
     const pad = h(
       'div',
       { class: 'firetv-pad' },
@@ -433,6 +435,7 @@ const RENDERERS = {
     );
     const keys = h('div', { class: 'widget-actions' });
     for (const [id, label] of [
+      ['wake', 'Wake'],
       ['back', 'Back'],
       ['home', 'Home'],
       ['play-pause', 'Play'],
@@ -451,7 +454,7 @@ const RENDERERS = {
         'div',
         { class: 'firetv-controls' },
         pad,
-        h('div', { class: 'stack', style: { gap: '6px' } }, keys, widget.config.showApps === false ? null : appsRow)
+        h('div', { class: 'stack', style: { gap: '6px' } }, showingLine, keys, widget.config.showApps === false ? null : appsRow)
       ),
       h('div', { style: { display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', gap: '8px' } }, statusLine, pauseButton)
     );
@@ -460,6 +463,21 @@ const RENDERERS = {
       const result = await ctx.runCommand(device.id, id, {});
       if (result && result.ok) statusLine.textContent = `${id} sent · ${timeAgo(new Date().toISOString())}`;
       else if (result) statusLine.textContent = truncate(result.error || 'Command failed', 80);
+    }
+
+    /* What the TV says it is showing. A black frame next to "HDMI input" is a
+       pass-through with nothing on it, not a broken capture. */
+    function paintShowing() {
+      const entry = ctx.status(device.id) || {};
+      const state = entry.state || {};
+      const showing = state.currentApp ? String(state.currentApp) : '';
+      showingLine.textContent = showing ? `Showing: ${showing}` : 'Showing: not reported yet';
+      showingLine.title = showing;
+      if (!blankHint.hidden) {
+        blankHint.textContent = showing
+          ? `The frame is black — the TV is showing ${showing}. Press Home to leave it.`
+          : 'The frame is black — the TV screen may be off. Press Wake.';
+      }
     }
 
     let apps = [];
@@ -508,7 +526,9 @@ const RENDERERS = {
         if (stopped) return;
         if (result && result.ok) {
           image.src = result.image;
-          screenNote.textContent = `${Math.round(result.bytes / 1024)} KB · ${result.ms} ms on the TV`;
+          screenNote.textContent = `${result.ms} ms · ${result.width}×${result.height}${result.blank ? ' · black' : ''}`;
+          blankHint.hidden = !result.blank;
+          paintShowing();
         } else if (!image.src) {
           screenNote.textContent = truncate((result && result.error) || 'Screen capture failed', 90);
         }
@@ -526,6 +546,10 @@ const RENDERERS = {
       if (!paused) capture();
     });
 
+    paintShowing();
+    const unsubscribe = ctx.onTelemetry((entry) => {
+      if (entry && entry.deviceId === device.id) paintShowing();
+    });
     // The screen first: the app list costs three more ADB calls, and a key
     // press has to answer at once.
     (async () => {
@@ -536,6 +560,7 @@ const RENDERERS = {
       el,
       destroy() {
         stopped = true;
+        unsubscribe();
         if (timer) clearTimeout(timer);
         timer = null;
       },

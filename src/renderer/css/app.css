@@ -2375,3 +2375,18 @@ webview.alexa-signin-frame {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
+.firetv-blank {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  text-align: center;
+  color: #f0f2f6;
+  font-size: 12px;
+  line-height: 1.45;
+  background: rgba(0, 0, 0, 0.72);
+}
+.firetv-blank[hidden] {
+  display: none;
+}

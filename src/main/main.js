@@ -499,6 +499,8 @@ async function runSmokeTest(window, container) {
         width: image ? image.naturalWidth : 0,
         frameMs: Date.now() - started,
         note: tile ? ((tile.querySelector('.firetv-screen .hint') || {}).textContent || '').slice(0, 80) : '',
+        showing: tile ? ((tile.querySelector('.firetv-showing') || {}).textContent || '').slice(0, 60) : '',
+        blank: tile ? ((tile.querySelector('.firetv-blank') || {}).hidden === false ? ((tile.querySelector('.firetv-blank').textContent || '').slice(0, 90)) : '') : '',
       };
       const back = [...document.querySelectorAll('.dash-tab')].find((button) => button.textContent === beforeLabel);
       if (back) back.click();

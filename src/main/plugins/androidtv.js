@@ -11,6 +11,7 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const util = require('./util');
 
 const DEFAULT_ADB_PORT = 5555;
@@ -67,6 +68,8 @@ const APP_NAMES = {
   'com.amazon.freevee': 'Freevee',
   'com.amazon.storm.lightning.client.aosp': 'Silk browser',
   'com.amazon.cloud9': 'Silk browser',
+  'com.amazon.tv.inputpreference.service': 'HDMI input',
+  'com.amazon.tv.launcher': 'Fire TV home',
   'com.amazon.bueller.music': 'Amazon Music',
   'com.amazon.bueller.photos': 'Amazon Photos',
   'com.amazon.gamehub': 'Amazon Games',
@@ -231,7 +234,7 @@ function repairShellPng(buffer) {
   return out.subarray(0, write);
 }
 
-function adbCapture(serial, timeoutMs) {
+function adbCapture(serial, timeoutMs, png) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value) => {
@@ -242,8 +245,8 @@ function adbCapture(serial, timeoutMs) {
     };
     screenChild = execFile(
       adbExecutable(),
-      ['-s', serial, 'exec-out', 'screencap', '-p'],
-      { timeout: timeoutMs || 15000, windowsHide: true, maxBuffer: 24 * 1024 * 1024, encoding: 'buffer' },
+      ['-s', serial, 'exec-out', 'screencap', ...(png ? ['-p'] : [])],
+      { timeout: timeoutMs || 15000, windowsHide: true, maxBuffer: 32 * 1024 * 1024, encoding: 'buffer' },
       (error, stdout, stderr) =>
         finish({
           ok: !error,
@@ -253,6 +256,101 @@ function adbCapture(serial, timeoutMs) {
         })
     );
   });
+}
+
+/* Fire OS answers `screencap` with a text line before the frame ("Init wrapper
+   sys mutex successful. Pid:1"), so the header is found rather than assumed. */
+function parseRawFrame(buffer) {
+  if (!buffer || buffer.length < 64) return null;
+  const limit = Math.min(512, buffer.length - 16);
+  for (let offset = 0; offset < limit; offset += 1) {
+    const width = buffer.readInt32LE(offset);
+    const height = buffer.readInt32LE(offset + 4);
+    const format = buffer.readInt32LE(offset + 8);
+    if (width < 64 || width > 7680 || height < 64 || height > 4320) continue;
+    // 1 RGBA_8888, 2 RGBX_8888 and 4 BGRA_8888 are four bytes a pixel.
+    if (![1, 2, 4].includes(format)) continue;
+    const start = offset + 16;
+    if (buffer.length - start < width * height * 4) continue;
+    return { width, height, format, pixels: buffer.subarray(start, start + width * height * 4) };
+  }
+  return null;
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let entry = 0; entry < 256; entry += 1) {
+    let value = entry;
+    for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+    table[entry] = value;
+  }
+  return table;
+})();
+
+function crc32(buffer) {
+  let crc = -1;
+  for (let index = 0; index < buffer.length; index += 1) {
+    crc = CRC_TABLE[(crc ^ buffer[index]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ -1) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length, 0);
+  const name = Buffer.from(type, 'latin1');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([name, data])), 0);
+  return Buffer.concat([length, name, data, crc]);
+}
+
+/** 8-bit RGB PNG, written here so the TV never spends seconds compressing one. */
+function encodePng(width, height, rgb) {
+  const stride = width * 3;
+  const raw = Buffer.alloc(height * (stride + 1));
+  for (let y = 0; y < height; y += 1) {
+    raw[y * (stride + 1)] = 0;
+    rgb.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', zlib.deflateSync(raw, { level: 6 })),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+/** Narrow the frame to the width a tile can show, and count how much of it is
+    black: a screen that is off, or an HDMI input that is passing through. */
+function scaleFrame(frame, maxWidth) {
+  const read =
+    frame.format === 4
+      ? (at) => [frame.pixels[at + 2], frame.pixels[at + 1], frame.pixels[at]]
+      : (at) => [frame.pixels[at], frame.pixels[at + 1], frame.pixels[at + 2]];
+  const scale = Math.min(1, maxWidth / frame.width);
+  const width = Math.max(1, Math.round(frame.width * scale));
+  const height = Math.max(1, Math.round(frame.height * scale));
+  const rgb = Buffer.alloc(width * height * 3);
+  let dark = 0;
+  for (let y = 0; y < height; y += 1) {
+    const sourceY = Math.min(frame.height - 1, Math.floor(y / scale));
+    for (let x = 0; x < width; x += 1) {
+      const sourceX = Math.min(frame.width - 1, Math.floor(x / scale));
+      const [red, green, blue] = read((sourceY * frame.width + sourceX) * 4);
+      const at = (y * width + x) * 3;
+      rgb[at] = red;
+      rgb[at + 1] = green;
+      rgb[at + 2] = blue;
+      if (red * 0.2126 + green * 0.7152 + blue * 0.0722 < 10) dark += 1;
+    }
+  }
+  return { width, height, rgb, darkShare: width * height ? dark / (width * height) : 0 };
 }
 
 function cancelScreenCapture() {
@@ -502,12 +600,30 @@ async function apps(device) {
   return { ok: true, source, apps: list, count: list.length };
 }
 
-/** One PNG frame of the screen, as a data URL for the tile. */
+/** One frame of the screen, as a data URL for the tile.
+    The raw framebuffer is about six times quicker than a PNG on Fire OS, so it
+    is asked for first; the PNG route stays as the fallback for old builds. */
 async function screen(device) {
   const connection = await connect(device);
   if (!connection.ok) return { ok: false, error: connection.error };
   const started = Date.now();
-  const direct = await adbCapture(connection.target, 20000);
+  const raw = await adbCapture(connection.target, 25000, false);
+  const frame = parseRawFrame(raw.buffer);
+  if (frame) {
+    const scaled = scaleFrame(frame, 960);
+    const png = encodePng(scaled.width, scaled.height, scaled.rgb);
+    return {
+      ok: true,
+      image: `data:image/png;base64,${png.toString('base64')}`,
+      bytes: png.length,
+      width: frame.width,
+      height: frame.height,
+      ms: Date.now() - started,
+      blank: scaled.darkShare > 0.98,
+      blankShare: Math.round(scaled.darkShare * 100),
+    };
+  }
+  const direct = await adbCapture(connection.target, 20000, true);
   let buffer = direct.buffer;
   if (!isPngBuffer(buffer)) {
     const shell = await adbBuffer(connection.target, ['shell', 'screencap', '-p'], 20000);
@@ -518,7 +634,7 @@ async function screen(device) {
       ok: false,
       error:
         direct.error ||
-        'The screencap did not return a PNG. Check ADB authorisation, or update the ADB client on this PC.',
+        'The screencap did not return a frame. Check ADB authorisation, or update the ADB client on this PC.',
     };
   }
   return {
@@ -526,6 +642,7 @@ async function screen(device) {
     image: `data:image/png;base64,${buffer.toString('base64')}`,
     bytes: buffer.length,
     ms: Date.now() - started,
+    blank: buffer.length < 120 * 1024,
   };
 }
 
@@ -594,4 +711,7 @@ module.exports = {
   appName,
   isPngBuffer,
   repairShellPng,
+  parseRawFrame,
+  encodePng,
+  scaleFrame,
 };

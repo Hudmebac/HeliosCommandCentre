@@ -233,7 +233,7 @@ const WIDGET_KINDS = [
     needsDevice: true,
     defaultSize: [7, 9],
     fields: [
-      f('refreshSec', 'Screen refresh (seconds)', 'number', { default: 3, min: 2, max: 30, step: 1 }),
+      f('refreshSec', 'Screen refresh (seconds)', 'number', { default: 2, min: 2, max: 30, step: 1 }),
       f('showApps', 'Show the app list', 'boolean', { default: true }),
     ],
   },
@@ -551,6 +551,7 @@ const DEFAULT_SETTINGS = {
   wifiTilesAdded: false,
   fireTvTileAdded: false,
   fireTvRefreshRaised: false,
+  fireTvFastRefresh: false,
   ai: {
     provider: 'ollama',
     baseUrl: 'http://127.0.0.1:11434',
@@ -1055,12 +1056,24 @@ function migrateState(raw) {
   if (!state.settings.fireTvRefreshRaised) {
     for (const dashboard of state.dashboards) {
       for (const widget of dashboard.widgets) {
-        if (widget.kind === 'firetv' && [2, 5].includes(Number(widget.config.refreshSec))) {
+        if (widget.kind === 'firetv' && [2, 3, 5].includes(Number(widget.config.refreshSec))) {
           widget.config.refreshSec = 3;
         }
       }
     }
     state.settings.fireTvRefreshRaised = true;
+  }
+  /* The raw framebuffer cut a frame from eight seconds to under two, so the
+     tile can refresh as fast as its own setting allows. */
+  if (!state.settings.fireTvFastRefresh) {
+    for (const dashboard of state.dashboards) {
+      for (const widget of dashboard.widgets) {
+        if (widget.kind === 'firetv' && Number(widget.config.refreshSec) > 2) {
+          widget.config.refreshSec = 2;
+        }
+      }
+    }
+    state.settings.fireTvFastRefresh = true;
   }
   const dashboardIds = new Set(state.dashboards.map((dashboard) => dashboard.id));
   if (!dashboardIds.has(state.ui.activeDashboardId)) {

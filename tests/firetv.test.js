@@ -41,11 +41,55 @@ test('android tv: a screenshot is only accepted when it is a PNG', () => {
   assert.equal(repaired.length, 12);
 });
 
+test('android tv: the raw frame is found behind the Fire OS wrapper line', () => {
+  const width = 320;
+  const height = 200;
+  const prefix = Buffer.from('Init wrapper sys mutex successful. Pid:1\n', 'latin1');
+  const header = Buffer.alloc(16);
+  header.writeInt32LE(width, 0);
+  header.writeInt32LE(height, 4);
+  header.writeInt32LE(2, 8);
+  const pixels = Buffer.alloc(width * height * 4, 0);
+  const frame = androidtv.parseRawFrame(Buffer.concat([prefix, header, pixels]));
+
+  assert.ok(frame, 'the header is found after the wrapper line');
+  assert.equal(frame.width, width);
+  assert.equal(frame.height, height);
+  assert.equal(frame.format, 2);
+  assert.equal(frame.pixels.length, width * height * 4);
+  assert.equal(androidtv.parseRawFrame(Buffer.from('not a frame at all, just text')), null);
+});
+
+test('android tv: a black frame is reported as blank, a coloured one is not', () => {
+  const size = [4, 2];
+  const black = androidtv.scaleFrame(
+    { width: size[0], height: size[1], format: 2, pixels: Buffer.alloc(size[0] * size[1] * 4, 0) },
+    2
+  );
+  assert.equal(black.width, 2);
+  assert.equal(black.height, 1);
+  assert.equal(black.darkShare, 1);
+
+  const bright = androidtv.scaleFrame(
+    { width: size[0], height: size[1], format: 2, pixels: Buffer.alloc(size[0] * size[1] * 4, 200) },
+    2
+  );
+  assert.equal(bright.darkShare, 0);
+});
+
+test('android tv: the frame is written as a real PNG', () => {
+  const png = androidtv.encodePng(3, 2, Buffer.alloc(3 * 2 * 3, 90));
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'PNG signature');
+  assert.equal(png.readUInt32BE(16), 3, 'IHDR width');
+  assert.equal(png.readUInt32BE(20), 2, 'IHDR height');
+  assert.equal(png.subarray(-12).toString('latin1').slice(4, 8), 'IEND');
+});
+
 test('android tv: a Fire TV tile binds its device and starts on a two second refresh', () => {
   const widget = schema.sanitiseWidget({ kind: 'firetv', deviceId: 'dev_tv' });
   assert.equal(widget.kind, 'firetv');
   assert.equal(widget.deviceId, 'dev_tv');
-  assert.equal(widget.config.refreshSec, 3);
+  assert.equal(widget.config.refreshSec, 2);
   assert.equal(widget.config.showApps, true);
   assert.ok(widget.w >= 2 && widget.h >= 2);
 });
