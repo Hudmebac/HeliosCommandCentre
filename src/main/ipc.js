@@ -1233,9 +1233,32 @@ function createIpcLayer(container) {
     return watchedLog.read({ dir: payload.dir || state.ui.watchedDir });
   }));
 
-  /* Folder search: find the export instead of typing a path. */
-  expose('helios:youtube:folders', guard('app.read', async (payload) =>
-    watchedLog.searchFolders(payload || {})));
+  /* Folder search: find the export instead of typing a path. Without a root
+     the search covers the export folder, its drive and the home folder. */
+  expose('helios:youtube:folders', guard('app.read', async (payload) => {
+    const state = store.get();
+    return watchedLog.searchFolders(Object.assign({}, payload || {}, { around: (payload && payload.around) || state.ui.watchedDir }));
+  }));
+
+  /* The two watched folders for the dialogs: a remembered publish folder that
+     has gone away (a temp folder from an earlier run) is cleared here. */
+  expose('helios:watched:dirs', guard('app.read', async () => {
+    const state = store.get();
+    const publishDir = String(state.ui.watchedPublishDir || '').trim();
+    let publishExists = false;
+    if (publishDir) {
+      try {
+        publishExists = fs.statSync(publishDir).isDirectory();
+      } catch {
+        publishExists = false;
+      }
+    }
+    if (publishDir && !publishExists) {
+      updateState((next) => { next.ui.watchedPublishDir = ''; }, 'watched-dirs');
+      return { watchedDir: state.ui.watchedDir, publishDir: '', publishExists: false, cleared: publishDir };
+    }
+    return { watchedDir: state.ui.watchedDir, publishDir, publishExists };
+  }));
 
   /* Publish the whole list and a readable history page into a folder the owner
      defines, then read both files back to confirm the write. */
@@ -1243,7 +1266,8 @@ function createIpcLayer(container) {
     const state = store.get();
     const dir = String((payload && payload.dir) || state.ui.watchedPublishDir || '').trim();
     const result = watchedLog.publish({ dir, source: (payload && payload.source) || state.ui.watchedDir });
-    if (result.ok && dir && dir !== state.ui.watchedPublishDir) {
+    const remember = !(payload && payload.remember === false);
+    if (remember && result.ok && dir && dir !== state.ui.watchedPublishDir) {
       updateState((next) => { next.ui.watchedPublishDir = dir.slice(0, 260); }, 'watched-publish');
     }
     audit.append({

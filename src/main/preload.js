@@ -123,6 +123,7 @@ contextBridge.exposeInMainWorld('helios', {
   watched: {
     history: (dir) => call('helios:youtube:history', { dir }),
     folders: (options) => call('helios:youtube:folders', options || {}),
+    dirs: () => call('helios:watched:dirs', {}),
     publish: (payload) => call('helios:youtube:publish', payload || {}),
     choose: () => call('helios:watched:choose', {}),
     health: () => call('helios:youtube:health', {}),

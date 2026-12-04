@@ -119,6 +119,22 @@ test('watched: a read reports titles, days and totals from the export', () => {
   assert.equal(localDay('2026-12-04T12:00:00.000Z').length, 10);
 });
 
+test('watched: an empty folder and an unextracted Takeout zip are explained, not crashed', () => {
+  const empty = folder({});
+  const emptyReport = createWatched({}).read({ dir: empty });
+  assert.equal(emptyReport.ok, false);
+  assert.equal(emptyReport.empty, true);
+  assert.match(emptyReport.error, /no extracted watch export/);
+  assert.match(emptyReport.hint, /empty/i);
+
+  fs.writeFileSync(path.join(empty, 'takeout-20261204.zip'), 'not a real zip');
+  const zipReport = createWatched({}).read({ dir: empty });
+  assert.equal(zipReport.ok, false);
+  assert.equal(zipReport.empty, false);
+  assert.deepEqual(zipReport.archives, ['takeout-20261204.zip']);
+  assert.match(zipReport.hint, /Extract All/);
+});
+
 test('watched: no folder, a missing folder and an empty export are explained, not crashed', () => {
   const unset = createWatched({}).read({});
   assert.equal(unset.ok, false);

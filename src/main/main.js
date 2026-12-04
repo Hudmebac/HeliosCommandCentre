@@ -636,10 +636,10 @@ async function runSmokeTest(window, container) {
         'utf8'
       );
       const found = await window.webContents.executeJavaScript(
-        `window.helios.watched.folders(${JSON.stringify({ root: source, query: '' })})`
+        `window.helios.watched.folders(${JSON.stringify({ around: source, query: '' })})`
       );
       const published = await window.webContents.executeJavaScript(
-        `window.helios.watched.publish(${JSON.stringify({ source, dir: out })})`
+        `window.helios.watched.publish(${JSON.stringify({ source, dir: out, remember: false })})`
       );
       const listFile = path.join(out, 'watched-list.json');
       const pageFile = path.join(out, 'watched-list.html');
@@ -675,6 +675,42 @@ async function runSmokeTest(window, container) {
           watchedFolders.pageOk
       ),
       JSON.stringify(watchedFolders).slice(0, 320)
+    );
+    /* An empty folder and an unextracted Takeout zip are explained, and a
+       remembered publish folder that has gone away is cleared. */
+    const watchedManage = await (async () => {
+      const fsx = require('node:fs');
+      const osx = require('node:os');
+      const empty = fsx.mkdtempSync(path.join(osx.tmpdir(), 'helios-watch-empty-'));
+      const emptyReport = await window.webContents.executeJavaScript(
+        `window.helios.watched.history(${JSON.stringify(empty)})`
+      );
+      fsx.writeFileSync(path.join(empty, 'takeout-20261204.zip'), 'not a real zip');
+      const zipReport = await window.webContents.executeJavaScript(
+        `window.helios.watched.history(${JSON.stringify(empty)})`
+      );
+      const dirs = await window.webContents.executeJavaScript('window.helios.watched.dirs()');
+      fsx.rmSync(empty, { recursive: true, force: true });
+      return {
+        empty: Boolean(emptyReport && emptyReport.empty),
+        emptyHint: /empty/i.test((emptyReport && emptyReport.hint) || ''),
+        archive: Boolean(zipReport && zipReport.archives && zipReport.archives.includes('takeout-20261204.zip')),
+        archiveHint: /extract/i.test((zipReport && zipReport.hint) || ''),
+        publishCleared: Boolean(dirs && dirs.publishDir === ''),
+        publishExists: Boolean(dirs && dirs.publishExists) || !(dirs && dirs.publishDir),
+      };
+    })();
+    add(
+      'Watched explains an empty folder, a Takeout zip and a stale publish folder',
+      Boolean(
+        watchedManage.empty &&
+          watchedManage.emptyHint &&
+          watchedManage.archive &&
+          watchedManage.archiveHint &&
+          watchedManage.publishCleared &&
+          watchedManage.publishExists
+      ),
+      JSON.stringify(watchedManage).slice(0, 320)
     );
     add('shell mounted', dom.hasSidebar && dom.hasCanvas, dom.bodyText.replace(/\s+/g, ' '));
     const stub = require('node:http').createServer((req, res) => {

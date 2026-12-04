@@ -42,6 +42,14 @@ test('watched folders: the export is found a few folders deep and narrowed by a 
   assert.equal(missed.count, 0);
 });
 
+test('watched folders: with no root the search covers the export folder and its drive', () => {
+  const root = tempFolder({ 'Takeout/history/watch-history.html': HTML });
+  const found = searchFolders({ around: root });
+  assert.equal(found.count, 1);
+  assert.ok(found.roots.includes(root), 'the folder being managed is searched');
+  assert.ok(found.roots.length >= 1);
+});
+
 test('watched folders: a publish writes both files, day by day, and reads them back', () => {
   const source = tempFolder({ 'Takeout/history/watch-history.html': HTML });
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'helios-publish-'));
@@ -71,11 +79,15 @@ test('watched folders: a publish with no export, no folder or a bad answer is ex
   const empty = tempFolder({});
   const emptyRead = createWatched({}).publish({ source: empty, dir: fs.mkdtempSync(path.join(os.tmpdir(), 'helios-out-')) });
   assert.equal(emptyRead.ok, false);
-  assert.match(emptyRead.error, /No watch-history|not found|No watch export/i);
+  assert.match(emptyRead.error, /no extracted watch export|not found|No watch export/i);
 
-  const noDir = createWatched({}).publish({ source: tempFolder({ 'watch-history.html': HTML }), dir: path.join(os.tmpdir(), 'helios-missing-out') });
-  assert.equal(noDir.ok, false);
-  assert.match(noDir.error, /does not exist/);
+  /* Publishing into a folder that does not exist yet creates it. */
+  const missing = path.join(os.tmpdir(), `helios-missing-out-${Date.now()}`);
+  const created = createWatched({}).publish({ source: tempFolder({ 'watch-history.html': HTML }), dir: missing });
+  assert.equal(created.ok, true);
+  assert.equal(created.verified, true);
+  assert.ok(fs.existsSync(path.join(missing, 'watched-list.json')));
+  fs.rmSync(missing, { recursive: true, force: true });
 });
 
 test('watched folders: a page escapes titles so the export cannot inject markup', () => {

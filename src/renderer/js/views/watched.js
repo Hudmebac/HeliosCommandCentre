@@ -100,6 +100,7 @@ export function render(host) {
     'aria-label': 'YouTube export folder',
   });
   const findButton = h('button', { class: 'ghost' }, 'Find folder…');
+  const selectButton = h('button', { class: 'ghost' }, 'Select folder…');
   const status = h('div', { class: 'hint' }, 'Reading the YouTube export…');
   const readButton = h('button', { class: 'primary' }, 'Read export');
   const bodyHost = h('div', { class: 'stack' });
@@ -476,6 +477,17 @@ export function render(host) {
     drawList();
   });
   findButton.addEventListener('click', openWatchedFinder);
+  selectButton.addEventListener('click', async () => {
+    try {
+      const picked = await api.watched.choose();
+      if (!picked || !picked.ok) return;
+      folder.value = picked.dir;
+      await saveFolder();
+      load();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
   readButton.addEventListener('click', () => load());
   folder.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return;
@@ -528,6 +540,7 @@ export function render(host) {
           'div',
           { style: { display: 'flex', gap: '10px', 'align-items': 'center', 'flex-wrap': 'wrap' } },
           readButton,
+          selectButton,
           findButton,
           status
         )
