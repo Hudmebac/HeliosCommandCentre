@@ -1234,3 +1234,25 @@ test('supplier rates: more windows than Helios prices cover are refused', async 
     /9 windows a day/
   );
 });
+
+test('supplier rates: a partial published day is refused rather than priced', async () => {
+  const at = new Date();
+  const day = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()));
+  const half = new Date(day.getTime() + 30 * 60 * 1000);
+  const http = cloud([
+    {
+      match: '/standard-unit-rates/',
+      json: {
+        results: [
+          { valid_from: day.toISOString(), valid_to: half.toISOString(), value_inc_vat: 20 },
+          { valid_from: half.toISOString(), valid_to: new Date(day.getTime() + 60 * 60 * 1000).toISOString(), value_inc_vat: 21 },
+        ],
+      },
+    },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore(null), http });
+  await assert.rejects(
+    () => client.supplierRates({ supplier: 'octopus', region: 'H', code: 'AGILE-24-10-01' }),
+    /not the whole day/
+  );
+});

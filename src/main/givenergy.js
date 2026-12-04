@@ -1390,6 +1390,11 @@ function createGivEnergyClient(options) {
       const span = slotWindow(window);
       return total + (span ? (span.all ? 1440 : span.minutes) : 0);
     }, 0);
+    if (covered !== 1440 && windows.length > 1) {
+      throw new Error(
+        `${code} published ${windows.length} windows for ${latest}, not the whole day; Helios prices whole days. Enter the rates by hand.`
+      );
+    }
     const priced = windows.reduce((best, window) => (window.valid > best.valid ? window : best), windows[0]);
     /* A window that is the whole day is written as empty times, the shape
        the editor and today's readings treat as all day. */
