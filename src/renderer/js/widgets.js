@@ -3,6 +3,7 @@
    subscriptions. Unknown kinds render a safe placeholder rather than throwing,
    so an imported dashboard can never break the console. */
 import { h, formatNumber, timeAgo, truncate, relativeStatus, severityClass } from './util.js';
+import { openModal } from './ui.js';
 
 function themeColor(name, fallback) {
   const value = getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim();
@@ -213,6 +214,92 @@ function embedTile(widget, ctx, fallbackUrl) {
 
 /* --------------------------------------------------------------- renderers */
 
+/* Launch an app from the installed list instead of typing a package name: a
+   Fire TV package id is impossible to remember from the sofa. */
+function openAppPicker(device, ctx) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let dialog = null;
+    let apps = [];
+    let picked = '';
+    let filter = '';
+    const statusLine = h('div', { class: 'hint' }, 'Reading the installed apps…');
+    const search = h('input', { type: 'search', placeholder: 'Find an app', 'aria-label': 'Find an app' });
+    const listHost = h('div', { class: 'stack', style: { 'max-height': '320px', overflow: 'auto', gap: '2px' } });
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (dialog) dialog.close();
+      resolve(value);
+    };
+    const draw = () => {
+      const needle = filter.toLowerCase();
+      const visible = apps.filter(
+        (app) => !needle || app.label.toLowerCase().includes(needle) || app.id.toLowerCase().includes(needle)
+      );
+      listHost.replaceChildren();
+      for (const app of visible.slice(0, 80)) {
+        listHost.append(
+          h(
+            'button',
+            {
+              type: 'button',
+              class: `app-row ${app.id === picked ? 'active' : ''}`,
+              onclick: () => {
+                picked = app.id;
+                draw();
+              },
+              ondblclick: () => finish({ package: app.id }),
+            },
+            h('span', null, app.label),
+            h('span', { class: 'hint' }, app.id)
+          )
+        );
+      }
+      if (!visible.length) listHost.append(h('div', { class: 'hint' }, 'No app matches that name.'));
+    };
+    draw();
+    dialog = openModal({
+      title: `Launch an app · ${device.name}`,
+      body: h('div', { class: 'stack' }, search, statusLine, listHost),
+      footer: h(
+        'div',
+        { style: { display: 'flex', gap: '8px' } },
+        h('button', { class: 'ghost', onclick: () => finish(null) }, 'Cancel'),
+        h(
+          'button',
+          { class: 'primary', onclick: () => picked && finish({ package: picked }) },
+          'Launch app'
+        )
+      ),
+      onClose: () => finish(null),
+    });
+    search.addEventListener('input', () => {
+      filter = search.value.trim();
+      draw();
+    });
+    ctx.api.devices
+      .apps(device.id)
+      .then((result) => {
+        if (settled) return;
+        if (result && result.ok && result.apps.length) {
+          apps = result.apps.slice();
+          statusLine.textContent = `${result.apps.length} apps · ${
+            result.source === 'leanback' ? 'Fire TV launcher' : result.source === 'launcher' ? 'launcher apps' : 'installed apps'
+          }`;
+        } else {
+          statusLine.textContent = (result && result.error) || 'The device listed no apps. Check ADB authorisation first.';
+        }
+        draw();
+      })
+      .catch((error) => {
+        if (settled) return;
+        statusLine.textContent = error.message;
+        draw();
+      });
+  });
+}
+
 const RENDERERS = {
   status(body, widget, ctx) {
     const device = ctx.device(widget.deviceId);
@@ -268,7 +355,11 @@ const RENDERERS = {
             class: `mini-btn ${cap.destructive ? 'danger' : ''}`,
             title: cap.destructive ? 'Destructive — confirmation required' : cap.label,
             onclick: async () => {
-              if (cap.args && cap.args.length) {
+              if (cap.id === 'launch-app') {
+                const args = await openAppPicker(device, ctx);
+                if (!args) return;
+                await ctx.runCommand(device.id, cap.id, args);
+              } else if (cap.args && cap.args.length) {
                 const args = await ctx.promptArgs(device, cap);
                 if (!args) return;
                 await ctx.runCommand(device.id, cap.id, args);
@@ -310,6 +401,145 @@ const RENDERERS = {
       if (entry && entry.deviceId === device.id) render(entry);
     });
     return { el, destroy: unsubscribe };
+  },
+
+  firetv(body, widget, ctx) {
+    const device = ctx.device(widget.deviceId);
+    if (!device) return { el: ctx.notConfigured('Attach the Fire TV device to this tile'), destroy() {} };
+    const image = h('img', { class: 'firetv-frame', alt: `${device.name} screen`, draggable: 'false' });
+    const screenNote = h('div', { class: 'hint' }, 'Capturing the screen…');
+    const statusLine = h('div', { class: 'hint' });
+    const appsSelect = h('select', { class: 'firetv-apps', 'aria-label': 'Installed apps' }, h('option', { value: '' }, 'Apps…'));
+    const appsButton = h('button', { type: 'button', class: 'mini-btn', title: 'Read the app list again' }, 'Apps');
+    const launchButton = h('button', { type: 'button', class: 'primary mini-btn' }, 'Launch');
+    const pauseButton = h('button', { type: 'button', class: 'mini-btn', title: 'Pause or resume the screen capture' }, 'Pause');
+    const screenHost = h('div', { class: 'firetv-screen' }, image, screenNote);
+    const pad = h(
+      'div',
+      { class: 'firetv-pad' },
+      ...[['up', 'pad-up', '▲'], ['left', 'pad-left', '◀'], ['enter', 'pad-ok', 'OK'], ['right', 'pad-right', '▶'], ['down', 'pad-down', '▼']].map(
+        ([id, className, label]) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              class: className,
+              title: id === 'enter' ? 'Select' : `D-pad ${id}`,
+              onclick: () => press(id),
+            },
+            label
+          )
+      )
+    );
+    const keys = h('div', { class: 'widget-actions' });
+    for (const [id, label] of [
+      ['back', 'Back'],
+      ['home', 'Home'],
+      ['play-pause', 'Play'],
+      ['volume-down', 'Vol −'],
+      ['volume-up', 'Vol +'],
+      ['mute', 'Mute'],
+    ]) {
+      keys.append(h('button', { type: 'button', class: 'mini-btn', onclick: () => press(id) }, label));
+    }
+    const appsRow = h('div', { class: 'firetv-apps-row' }, appsSelect, appsButton, launchButton);
+    const el = h(
+      'div',
+      { class: 'stack firetv', style: { height: '100%', gap: '8px' } },
+      screenHost,
+      h(
+        'div',
+        { class: 'firetv-controls' },
+        pad,
+        h('div', { class: 'stack', style: { gap: '6px' } }, keys, widget.config.showApps === false ? null : appsRow)
+      ),
+      h('div', { style: { display: 'flex', 'justify-content': 'space-between', 'align-items': 'center', gap: '8px' } }, statusLine, pauseButton)
+    );
+
+    async function press(id) {
+      const result = await ctx.runCommand(device.id, id, {});
+      if (result && result.ok) statusLine.textContent = `${id} sent · ${timeAgo(new Date().toISOString())}`;
+      else if (result) statusLine.textContent = truncate(result.error || 'Command failed', 80);
+    }
+
+    let apps = [];
+    async function loadApps() {
+      appsButton.disabled = true;
+      statusLine.textContent = 'Reading the installed apps…';
+      try {
+        const result = await ctx.api.devices.apps(device.id);
+        if (!result || !result.ok) {
+          statusLine.textContent = truncate((result && result.error) || 'The app list could not be read', 90);
+          return;
+        }
+        apps = result.apps || [];
+        appsSelect.replaceChildren(...apps.map((app) => h('option', { value: app.id }, app.label)));
+        statusLine.textContent = `${apps.length} apps · ${result.source === 'leanback' ? 'Fire TV launcher' : result.source === 'launcher' ? 'launcher' : 'installed'}`;
+      } catch (error) {
+        statusLine.textContent = truncate(error.message, 90);
+      } finally {
+        appsButton.disabled = false;
+      }
+    }
+
+    appsButton.addEventListener('click', () => loadApps());
+    launchButton.addEventListener('click', async () => {
+      const pkg = appsSelect.value;
+      if (!pkg) {
+        statusLine.textContent = 'Choose an app first, then Launch.';
+        return;
+      }
+      const result = await ctx.runCommand(device.id, 'launch-app', { package: pkg });
+      statusLine.textContent = result && result.ok
+        ? `Launching ${appsSelect.options[appsSelect.selectedIndex].textContent}…`
+        : truncate((result && result.error) || 'Launch failed', 90);
+    });
+
+    let stopped = false;
+    let paused = false;
+    let busy = false;
+    let timer = null;
+    const interval = Math.max(2, Math.min(30, Number(widget.config.refreshSec) || 3)) * 1000;
+    async function capture() {
+      if (stopped || busy) return;
+      busy = true;
+      try {
+        const result = await ctx.api.devices.screen(device.id);
+        if (stopped) return;
+        if (result && result.ok) {
+          image.src = result.image;
+          screenNote.textContent = `${Math.round(result.bytes / 1024)} KB · ${result.ms} ms on the TV`;
+        } else if (!image.src) {
+          screenNote.textContent = truncate((result && result.error) || 'Screen capture failed', 90);
+        }
+        /* A capture cancelled by a control press keeps the last frame. */
+      } catch (error) {
+        if (!stopped && !image.src) screenNote.textContent = truncate(error.message, 90);
+      } finally {
+        busy = false;
+        if (!stopped && !paused) timer = setTimeout(capture, interval);
+      }
+    }
+    pauseButton.addEventListener('click', () => {
+      paused = !paused;
+      pauseButton.textContent = paused ? 'Resume' : 'Pause';
+      if (!paused) capture();
+    });
+
+    // The screen first: the app list costs three more ADB calls, and a key
+    // press has to answer at once.
+    (async () => {
+      await capture();
+      if (!stopped && widget.config.showApps !== false) await loadApps();
+    })();
+    return {
+      el,
+      destroy() {
+        stopped = true;
+        if (timer) clearTimeout(timer);
+        timer = null;
+      },
+    };
   },
 
   'alexa-list'(body, widget, ctx) {

@@ -226,6 +226,18 @@ const WIDGET_KINDS = [
     ],
   },
   {
+    id: 'firetv',
+    label: 'Fire TV remote',
+    group: 'Media',
+    description: 'Live screen capture with a d-pad, media keys and the installed app list.',
+    needsDevice: true,
+    defaultSize: [7, 9],
+    fields: [
+      f('refreshSec', 'Screen refresh (seconds)', 'number', { default: 3, min: 2, max: 30, step: 1 }),
+      f('showApps', 'Show the app list', 'boolean', { default: true }),
+    ],
+  },
+  {
     id: 'wifi-link',
     label: 'Wi-Fi link',
     group: 'Network',
@@ -537,6 +549,8 @@ const DEFAULT_SETTINGS = {
   hideCredentialsInLogs: true,
   cameraRefreshMigratedHalf: false,
   wifiTilesAdded: false,
+  fireTvTileAdded: false,
+  fireTvRefreshRaised: false,
   ai: {
     provider: 'ollama',
     baseUrl: 'http://127.0.0.1:11434',
@@ -1008,6 +1022,45 @@ function migrateState(raw) {
       ]);
     }
     state.settings.wifiTilesAdded = true;
+  }
+  /* One Fire TV tile, once, next to the Media controls it belongs with. It is
+     never duplicated, so a tile the owner removed stays removed. */
+  if (!state.settings.fireTvTileAdded) {
+    const mediaDashboard = state.dashboards.find(
+      (dashboard) => dashboard.id === 'media' || /^media$/i.test(dashboard.name)
+    );
+    const fireTv = state.devices.find((device) => device.pluginId === 'androidtv');
+    const hasTile = state.dashboards.some((dashboard) =>
+      dashboard.widgets.some((widget) => widget.kind === 'firetv')
+    );
+    if (mediaDashboard && fireTv && !hasTile) {
+      const slot = firstFreeSlot(mediaDashboard.widgets, 7, 9);
+      mediaDashboard.widgets = flowWidgets([
+        ...mediaDashboard.widgets,
+        sanitiseWidget({
+          kind: 'firetv',
+          title: `${fireTv.name} screen`,
+          deviceId: fireTv.id,
+          x: slot.x,
+          y: slot.y,
+          w: 7,
+          h: 9,
+        }),
+      ]);
+    }
+    state.settings.fireTvTileAdded = true;
+  }
+  /* A Fire TV screencap takes several seconds, so a two second refresh would
+     capture almost continuously. Raise that old default once. */
+  if (!state.settings.fireTvRefreshRaised) {
+    for (const dashboard of state.dashboards) {
+      for (const widget of dashboard.widgets) {
+        if (widget.kind === 'firetv' && [2, 5].includes(Number(widget.config.refreshSec))) {
+          widget.config.refreshSec = 3;
+        }
+      }
+    }
+    state.settings.fireTvRefreshRaised = true;
   }
   const dashboardIds = new Set(state.dashboards.map((dashboard) => dashboard.id));
   if (!dashboardIds.has(state.ui.activeDashboardId)) {

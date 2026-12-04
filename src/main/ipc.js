@@ -990,6 +990,16 @@ function createIpcLayer(container) {
     return result;
   }));
 
+  expose('helios:device:apps', guard('device.control', async (payload) => {
+    const device = findDevice(store.get(), payload.deviceId);
+    return registry.apps(device, makeContext(device));
+  }));
+
+  expose('helios:device:screen', guard('device.control', async (payload) => {
+    const device = findDevice(store.get(), payload.deviceId);
+    return registry.screen(device, makeContext(device));
+  }));
+
   expose('helios:device:credential:set', guard('credentials.write', async (payload) => {
     const state = store.get();
     const device = findDevice(state, payload.deviceId);

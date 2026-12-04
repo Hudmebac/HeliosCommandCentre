@@ -30,22 +30,90 @@ const KEYCODES = {
   left: 21,
   right: 22,
   enter: 23,
+  menu: 82,
+  search: 84,
+  rewind: 89,
+  'fast-forward': 90,
+  previous: 88,
+  next: 87,
 };
+
+/* Fire OS keeps its own players as system apps, so a label for the packages
+   that matter on a TV is shipped here; anything else shows its package name. */
+const APP_NAMES = {
+  'com.netflix.ninja': 'Netflix',
+  'com.amazon.avod': 'Prime Video',
+  'com.amazon.avod.thirdpartyclient': 'Prime Video',
+  'com.amazon.firetv.youtube': 'YouTube',
+  'com.amazon.firetv.youtube.tv': 'YouTube',
+  'com.google.android.youtube.tv': 'YouTube',
+  'com.disney.disneyplus': 'Disney+',
+  'com.amazon.firetv.apple.tv': 'Apple TV',
+  'com.apple.atve.amazon.appletv': 'Apple TV',
+  'com.plexapp.android': 'Plex',
+  'org.xbmc.kodi': 'Kodi',
+  'com.spotify.tv.android': 'Spotify',
+  'com.bbc.iplayer': 'BBC iPlayer',
+  'com.amazon.firetv.bbc.iplayer': 'BBC iPlayer',
+  'air.ITVMobilePlayer': 'ITVX',
+  'com.amazon.firetv.itv': 'ITVX',
+  'com.nowtv': 'NOW',
+  'com.bskyb.nowtv': 'NOW',
+  'tv.twitch.android.app': 'Twitch',
+  'com.liskovsoft.smarttubetv': 'SmartTube',
+  'com.liskovsoft.smarttubetv.beta': 'SmartTube',
+  'org.jellyfin.androidtv': 'Jellyfin',
+  'com.emby': 'Emby',
+  'com.amazon.freevee': 'Freevee',
+  'com.amazon.storm.lightning.client.aosp': 'Silk browser',
+  'com.amazon.cloud9': 'Silk browser',
+  'com.amazon.bueller.music': 'Amazon Music',
+  'com.amazon.bueller.photos': 'Amazon Photos',
+  'com.amazon.gamehub': 'Amazon Games',
+  'com.amazon.minitv.android.app': 'Mini TV',
+  'com.amazon.venezia': 'Amazon Appstore',
+  'com.vewd.core.tvapp': 'Vewd browser',
+  'com.vewd.core.fvpplayer': 'Vewd player',
+  'com.apple.airplay.amazon.airplay': 'AirPlay',
+  'org.videolan.vlc': 'VLC',
+};
+
+/* Fire OS answers the leanback query with its own settings surfaces too —
+   screensavers, profile pickers, overlays. They are not apps to launch. */
+const SYSTEM_SURFACES = [
+  /^com\.amazon\.ssm$/,
+  /^com\.amazon\.vizzini/,
+  /^com\.amazon\.spiderpork$/,
+  /^com\.amazon\.tv\.launcher$/,
+  /overlay\./,
+  /^com\.amazon\.tv\.(?:settings|localgallery|quicksettings|parentalcontrols)/,
+  /^com\.amazon\.ftv\.(?:screensaver|profilepicker)/,
+  /^com\.android\.(?:documentsui|providers\.)/,
+];
 
 const capabilities = [
   { id: 'wake', label: 'Wake', destructive: false },
   { id: 'sleep', label: 'Sleep', destructive: false },
   { id: 'home', label: 'Home', destructive: false },
   { id: 'back', label: 'Back', destructive: false },
+  { id: 'up', label: 'D-pad up', destructive: false },
+  { id: 'down', label: 'D-pad down', destructive: false },
+  { id: 'left', label: 'D-pad left', destructive: false },
+  { id: 'right', label: 'D-pad right', destructive: false },
+  { id: 'enter', label: 'OK / select', destructive: false },
   { id: 'play-pause', label: 'Play / pause', destructive: false },
   { id: 'volume-up', label: 'Volume up', destructive: false },
   { id: 'volume-down', label: 'Volume down', destructive: false },
+  { id: 'mute', label: 'Mute', destructive: false },
   { id: 'launch-app', label: 'Launch app', destructive: false, args: [{ key: 'package', label: 'Package', type: 'text', required: true }] },
   { id: 'reboot', label: 'Reboot device', destructive: true, confirm: 'Reboot this Android TV device now?' },
 ];
 
 let adbState = null;
 let adbExecutablePath = '';
+/* A Fire TV screencap takes several seconds, so a control press cancels the
+   capture in flight: keys must not queue behind a frame nobody is waiting for. */
+let screenChild = null;
 
 /** Prefer ADB_PATH, then the platform-tools copy shipped in this project. */
 function adbExecutable() {
@@ -98,6 +166,104 @@ function adb(serial, args, timeoutMs) {
       }
     );
   });
+}
+
+/* A screenshot is binary: the text helper above would decode it as UTF-8 and
+   destroy the PNG, so it is read as a buffer instead. */
+function adbBuffer(serial, args, timeoutMs) {
+  return new Promise((resolve) => {
+    execFile(
+      adbExecutable(),
+      ['-s', serial, ...args],
+      { timeout: timeoutMs || 15000, windowsHide: true, maxBuffer: 24 * 1024 * 1024, encoding: 'buffer' },
+      (error, stdout, stderr) => {
+        resolve({
+          ok: !error,
+          buffer: Buffer.isBuffer(stdout) ? stdout : Buffer.alloc(0),
+          stderr: String(stderr || ''),
+          error: error ? String(error.message).split('\n')[0] : null,
+        });
+      }
+    );
+  });
+}
+
+/** `cmd package query-activities` prints one `package/activity` per launchable app. */
+function parseComponents(text) {
+  const packages = new Set();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const match = /^([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)\//.exec(line.trim());
+    if (match) packages.add(match[1]);
+  }
+  return packages;
+}
+
+function appName(pkg) {
+  return APP_NAMES[pkg] || String(pkg || '');
+}
+
+function isPngBuffer(buffer) {
+  return Boolean(
+    buffer &&
+      buffer.length > 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+  );
+}
+
+/** Old Fire OS builds write `shell screencap` through a text pipe, which turns
+    every newline into CRLF. Dropping the extra CR restores the PNG. */
+function repairShellPng(buffer) {
+  if (!buffer || isPngBuffer(buffer)) return buffer || Buffer.alloc(0);
+  const out = Buffer.alloc(buffer.length);
+  let write = 0;
+  for (let read = 0; read < buffer.length; read += 1) {
+    if (buffer[read] === 0x0d && buffer[read + 1] === 0x0a) continue;
+    out[write] = buffer[read];
+    write += 1;
+  }
+  return out.subarray(0, write);
+}
+
+function adbCapture(serial, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      screenChild = null;
+      resolve(value);
+    };
+    screenChild = execFile(
+      adbExecutable(),
+      ['-s', serial, 'exec-out', 'screencap', '-p'],
+      { timeout: timeoutMs || 15000, windowsHide: true, maxBuffer: 24 * 1024 * 1024, encoding: 'buffer' },
+      (error, stdout, stderr) =>
+        finish({
+          ok: !error,
+          buffer: Buffer.isBuffer(stdout) ? stdout : Buffer.alloc(0),
+          stderr: String(stderr || ''),
+          error: error ? String(error.message).split('\n')[0] : null,
+        })
+    );
+  });
+}
+
+function cancelScreenCapture() {
+  if (!screenChild) return false;
+  try {
+    screenChild.kill();
+  } catch {
+    /* the capture already finished */
+  }
+  screenChild = null;
+  return true;
 }
 
 function adbPort(device) {
@@ -271,21 +437,102 @@ async function status(device, ctx) {
   const awakeMatch = /mWakefulness=(\w+)/.exec(powerText);
   const screenOn = /Display Power: state=(\w+)/.exec(powerText);
   const activityMatch = /(?:mResumedActivity|topResumedActivity)[^\n]*?([A-Za-z0-9_.]+\/[A-Za-z0-9_.$]+)/.exec(activity.stdout || '');
+  const component = activityMatch ? activityMatch[1] : '';
+  const packageName = component.split('/')[0];
   return {
     ok: true,
     reachable: true,
     state: {
       power: awakeMatch ? awakeMatch[1] : screenOn ? screenOn[1] : 'unknown',
       playing: Boolean(activityMatch),
-      currentApp: activityMatch ? activityMatch[1] : '',
+      currentApp: APP_NAMES[packageName] || component,
+      currentAppPackage: packageName,
     },
     metrics: { awake: awakeMatch && awakeMatch[1] === 'Awake' ? 1 : 0 },
     alerts: [],
   };
 }
 
+/** What the TV can actually launch: leanback launchers first, the ordinary
+    launcher apps next, then every installed third-party package. */
+async function apps(device) {
+  const connection = await connect(device);
+  if (!connection.ok) return { ok: false, error: connection.error, apps: [] };
+  const packages = new Set();
+  let source = '';
+  for (const [category, label] of [
+    ['android.intent.category.LEANBACK_LAUNCHER', 'leanback'],
+    ['android.intent.category.LAUNCHER', 'launcher'],
+  ]) {
+    const result = await adb(
+      connection.target,
+      ['shell', 'cmd', 'package', 'query-activities', '--brief', '-a', 'android.intent.action.MAIN', '-c', category],
+      8000
+    );
+    if (!result.ok) continue;
+    const found = parseComponents(result.stdout);
+    if (!found.size) continue;
+    for (const pkg of found) packages.add(pkg);
+    if (!source) source = label;
+  }
+  const installed = await adb(connection.target, ['shell', 'pm', 'list', 'packages', '-3'], 8000);
+  if (installed.ok) {
+    for (const line of installed.stdout.split(/\r?\n/)) {
+      const match = /^package:([A-Za-z0-9_.]+)/.exec(line.trim());
+      if (match) packages.add(match[1]);
+    }
+    if (!source) source = 'third-party';
+  }
+  if (!packages.size) {
+    return {
+      ok: false,
+      error: 'The device listed no launchable apps. Check ADB authorisation on the TV, then read the list again.',
+      apps: [],
+    };
+  }
+  const launchable = [...packages].filter(
+    (pkg) => !SYSTEM_SURFACES.some((pattern) => pattern.test(pkg))
+  );
+  if (!launchable.length) {
+    return { ok: false, source, error: 'The TV listed only system surfaces, no launchable apps.', apps: [] };
+  }
+  const list = launchable
+    .map((pkg) => ({ id: pkg, label: appName(pkg), known: Boolean(APP_NAMES[pkg]) }))
+    .sort((a, b) => Number(b.known) - Number(a.known) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+  return { ok: true, source, apps: list, count: list.length };
+}
+
+/** One PNG frame of the screen, as a data URL for the tile. */
+async function screen(device) {
+  const connection = await connect(device);
+  if (!connection.ok) return { ok: false, error: connection.error };
+  const started = Date.now();
+  const direct = await adbCapture(connection.target, 20000);
+  let buffer = direct.buffer;
+  if (!isPngBuffer(buffer)) {
+    const shell = await adbBuffer(connection.target, ['shell', 'screencap', '-p'], 20000);
+    buffer = repairShellPng(shell.buffer);
+  }
+  if (!isPngBuffer(buffer)) {
+    return {
+      ok: false,
+      error:
+        direct.error ||
+        'The screencap did not return a PNG. Check ADB authorisation, or update the ADB client on this PC.',
+    };
+  }
+  return {
+    ok: true,
+    image: `data:image/png;base64,${buffer.toString('base64')}`,
+    bytes: buffer.length,
+    ms: Date.now() - started,
+  };
+}
+
 async function command(device, ctx, commandId, args) {
   void ctx;
+  // Free the ADB server before a key press: a frame in flight can wait.
+  if (cancelScreenCapture()) await new Promise((resolve) => setTimeout(resolve, 120));
   const connection = await connect(device);
   if (!connection.ok) return { ok: false, error: connection.error };
   const key = KEYCODES[commandId];
@@ -294,10 +541,32 @@ async function command(device, ctx, commandId, args) {
     return { ok: result.ok, message: result.ok ? `${commandId} sent` : result.error, error: result.ok ? null : result.error };
   }
   if (commandId === 'launch-app') {
-    const pkg = args && args.package;
-    if (!pkg || !/^[A-Za-z0-9_.]+$/.test(String(pkg))) return { ok: false, error: 'valid package name required' };
-    const result = await adb(connection.target, ['shell', 'monkey', '-p', String(pkg), '-c', 'android.intent.category.LAUNCHER', '1']);
-    return { ok: result.ok, message: result.ok ? `Launch requested for ${pkg}` : result.error };
+    const pkg = String(args && args.package ? args.package : '').trim();
+    if (!/^[A-Za-z0-9_.]+$/.test(pkg)) return { ok: false, error: 'valid package name required' };
+    for (const category of ['android.intent.category.LEANBACK_LAUNCHER', 'android.intent.category.LAUNCHER']) {
+      const result = await adb(connection.target, ['shell', 'monkey', '-p', pkg, '-c', category, '1'], 10000);
+      if (result.ok && !/aborted|no activities found/i.test(`${result.stdout}${result.stderr}`)) {
+        return { ok: true, message: `Launch requested for ${appName(pkg)}` };
+      }
+    }
+    // Fire OS refuses monkey for some of its own players; a component start works.
+    const resolved = await adb(
+      connection.target,
+      ['shell', 'cmd', 'package', 'resolve-activity', '--brief', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LEANBACK_LAUNCHER', pkg],
+      8000
+    );
+    const component = String(resolved.stdout || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => /^[A-Za-z0-9_.]+\//.test(line));
+    if (!component) return { ok: false, error: `The TV has no launcher activity for ${pkg}. Pick another app from the list.` };
+    const started = await adb(connection.target, ['shell', 'am', 'start', '-n', component], 8000);
+    const failed = !started.ok || /^error/im.test(`${started.stdout}${started.stderr}`);
+    return {
+      ok: !failed,
+      message: failed ? null : `Launch requested for ${appName(pkg)}`,
+      error: failed ? `${started.error || started.stdout || started.stderr}`.trim().slice(0, 200) : null,
+    };
   }
   if (commandId === 'reboot') {
     const result = await adb(connection.target, ['reboot']);
@@ -317,6 +586,12 @@ module.exports = {
   permissions: ['network.local', 'process.adb'],
   probe,
   status,
+  apps,
+  screen,
   command,
   diagnostics: () => findAdb(),
+  parseComponents,
+  appName,
+  isPngBuffer,
+  repairShellPng,
 };

@@ -472,6 +472,43 @@ async function runSmokeTest(window, container) {
       !brokenViews.length,
       brokenViews.length ? JSON.stringify(brokenViews) : viewProbe.map((view) => view.name + ':' + view.length).join(' ')
     );
+    const fireTvTile = await window.webContents.executeJavaScript(`(async () => {
+      const nav = document.querySelector('[data-nav="dashboard"]');
+      if (!nav) return { error: 'dashboard nav missing' };
+      nav.click();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const before = document.querySelector('.dash-tab.active');
+      const beforeLabel = before ? before.textContent : '';
+      const tab = [...document.querySelectorAll('.dash-tab')].find((button) => /media/i.test(button.textContent || ''));
+      if (!tab) return { error: 'media dashboard tab missing' };
+      tab.click();
+      const started = Date.now();
+      let tile = null;
+      let image = null;
+      while (Date.now() - started < 30000) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        tile = document.querySelector('#view .firetv');
+        image = tile ? tile.querySelector('img.firetv-frame') : null;
+        const options = tile ? tile.querySelectorAll('.firetv-apps option').length : 0;
+        if (image && image.naturalWidth > 0 && options > 1) break;
+      }
+      const result = {
+        pad: tile ? tile.querySelectorAll('.firetv-pad button').length : 0,
+        hasApps: Boolean(tile && tile.querySelector('.firetv-apps')),
+        apps: tile ? tile.querySelectorAll('.firetv-apps option').length : 0,
+        width: image ? image.naturalWidth : 0,
+        frameMs: Date.now() - started,
+        note: tile ? ((tile.querySelector('.firetv-screen .hint') || {}).textContent || '').slice(0, 80) : '',
+      };
+      const back = [...document.querySelectorAll('.dash-tab')].find((button) => button.textContent === beforeLabel);
+      if (back) back.click();
+      return result;
+    })()`);
+    add(
+      'Fire TV tile shows the screen and its controls',
+      Boolean(fireTvTile && !fireTvTile.error && fireTvTile.pad === 5 && fireTvTile.hasApps && fireTvTile.width > 0),
+      JSON.stringify(fireTvTile).slice(0, 260)
+    );
     const editor = await window.webContents.executeJavaScript("(async () => { document.querySelector('[data-nav=\"devices\"]').click(); await new Promise((r) => setTimeout(r, 300)); const buttons = [...document.querySelectorAll('#view button')]; const add = buttons.find((b) => b.textContent.trim() === 'Add a device manually' || b.textContent.trim() === 'Add device'); if (!add) return { error: 'add button missing' }; add.click(); await new Promise((r) => setTimeout(r, 300)); const root = document.getElementById('modal-root'); const modal = root.querySelector('.modal'); if (!modal) return { error: 'modal missing', rootDisplay: getComputedStyle(root).display }; const style = getComputedStyle(modal); const box = modal.getBoundingClientRect(); const input = modal.querySelector('input'); const result = { title: (modal.querySelector('h2') || {}).textContent || '', text: modal.innerText.slice(0, 260), inputs: modal.querySelectorAll('input').length, selects: modal.querySelectorAll('select').length, width: box.width, height: box.height, background: style.backgroundImage.slice(0, 60), color: style.color, inputBackground: input ? getComputedStyle(input).backgroundColor : 'none' }; document.querySelector('[data-nav=\"dashboard\"]').click(); const closer = modal.querySelector('.modal-head .icon-btn'); if (closer) closer.click(); return result; })()");
     add('device editor opens with fields', Boolean(editor && !editor.error && editor.inputs >= 8 && editor.height > 200), JSON.stringify(editor).slice(0, 450));
     const cam720Editor = await window.webContents.executeJavaScript("(async () => { document.querySelector('[data-nav=\"devices\"]').click(); await new Promise((r) => setTimeout(r, 300)); const opener = [...document.querySelectorAll('#view button')].find((b) => b.textContent.trim() === 'Connect Cam720 camera'); if (!opener) return { error: 'Cam720 button missing' }; opener.click(); await new Promise((r) => setTimeout(r, 300)); const modal = document.querySelector('#modal-root .modal'); if (!modal) return { error: 'Cam720 modal missing' }; const labels = [...modal.querySelectorAll('.field label')].map((node) => node.textContent.trim()); const result = { title: (modal.querySelector('h2') || {}).textContent || '', labels, inputs: modal.querySelectorAll('input').length, selects: modal.querySelectorAll('select').length, text: modal.innerText.slice(0, 360) }; const closer = modal.querySelector('.modal-head .icon-btn'); if (closer) closer.click(); document.querySelector('[data-nav=\"dashboard\"]')?.click(); return result; })()");

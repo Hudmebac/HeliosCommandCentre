@@ -72,6 +72,8 @@ export const api = {
     command: (deviceId, commandId, args, token) => call(bridge.devices.command(deviceId, commandId, args, token)),
     setCredential: (deviceId, credential) => call(bridge.devices.setCredential(deviceId, credential)),
     clearCredential: (deviceId) => call(bridge.devices.clearCredential(deviceId)),
+    apps: (deviceId) => call(bridge.devices.apps(deviceId)),
+    screen: (deviceId) => call(bridge.devices.screen(deviceId)),
   },
   inventory: {
     build: () => call(bridge.inventory.build()),

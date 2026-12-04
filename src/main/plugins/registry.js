@@ -151,6 +151,14 @@ function createPluginRegistry(options) {
     return run(device.pluginId, 'pair', device, ctx, { code: code || '' });
   }
 
+  function apps(device, ctx) {
+    return run(device.pluginId, 'apps', device, ctx);
+  }
+
+  function screen(device, ctx) {
+    return run(device.pluginId, 'screen', device, ctx);
+  }
+
   async function command(device, ctx, commandId, args) {
     const plugin = get(device.pluginId);
     if (!plugin || typeof plugin.command !== 'function') return { ok: false, error: 'plugin has no commands' };
@@ -190,6 +198,8 @@ function createPluginRegistry(options) {
     probe,
     status,
     pair,
+    apps,
+    screen,
     command,
     capability,
     diagnostics,
