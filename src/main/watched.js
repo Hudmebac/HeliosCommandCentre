@@ -367,7 +367,7 @@ function createWatched(options) {
       return Object.assign(base, {
         missing: true,
         error: 'No watch history file is chosen.',
-        hint: 'In Google Takeout choose YouTube and YouTube Music, export, extract the archive, then choose watch-history.html (or .json) here.',
+        hint: 'Google only provides the watch history as a Takeout download, so nothing can be created here automatically: in Google Takeout tick YouTube and YouTube Music, export and download the archive, extract it, then choose watch-history.html (or .json) — or choose the folder that holds it.',
       });
     }
     const found = findExport(folder);

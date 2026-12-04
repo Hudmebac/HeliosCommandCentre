@@ -303,6 +303,10 @@ export function render(host) {
     spans = (timeline && timeline.spans) || [];
     saveCopyButton.disabled = !report || !report.ok || !report.count;
     if (!report || !report.ok || !report.count) {
+      const downloadButton = h('button', { class: 'primary' }, 'Open Google Takeout');
+      downloadButton.addEventListener('click', () => {
+        api.openExternal('https://takeout.google.com/').catch((error) => toast(error.message, 'error'));
+      });
       bodyHost.replaceChildren(
         h(
           'div',
@@ -313,7 +317,17 @@ export function render(host) {
             h('div', { class: 'section-title' }, 'No watch history yet'),
             h('div', { class: 'hint' }, (report && report.error) || 'The export has no watch entries.'),
             report && report.hint ? h('div', { class: 'hint' }, report.hint) : null,
-            report && report.file ? h('div', { class: 'hint mono' }, report.file) : null
+            report && report.file ? h('div', { class: 'hint mono' }, report.file) : null,
+            h(
+              'div',
+              { class: 'hint' },
+              'Helios cannot create this file: Google only hands the watch history over as a Takeout download. Nothing on this PC can write it into a folder, so an empty folder is expected until you download one.'
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', gap: '10px', 'align-items': 'center', 'flex-wrap': 'wrap' } },
+              downloadButton
+            )
           )
         )
       );
