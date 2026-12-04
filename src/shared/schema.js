@@ -1118,12 +1118,19 @@ function migrateState(raw) {
   }
   /* The input and the unit list are one subject, so they are one tile: fold the
      separate Sky units tile into the Sky tile and drop the duplicate. */
-  if (!state.settings.skyTilesMerged) {
+  /* An unknown kind is folded to a plain label when the state is read, so the old
+     tile is recognised by its title as well as by its kind. Idempotent: it does
+     nothing once the duplicate has gone. */
+  {
     for (const dashboard of state.dashboards) {
-      const listTiles = dashboard.widgets.filter((widget) => widget.kind === 'skylist');
+      const listTiles = dashboard.widgets.filter(
+        (widget) =>
+          widget.kind === 'skylist' ||
+          (widget.kind === 'label' && /^sky units$/i.test(String(widget.title || '')))
+      );
       if (!listTiles.length) continue;
       const skyTile = dashboard.widgets.find((widget) => widget.kind === 'skyinput');
-      dashboard.widgets = dashboard.widgets.filter((widget) => widget.kind !== 'skylist');
+      dashboard.widgets = dashboard.widgets.filter((widget) => !listTiles.includes(widget));
       if (skyTile) {
         if (/^sky input$/i.test(String(skyTile.title || ''))) skyTile.title = 'Sky';
         skyTile.w = Math.max(skyTile.w, 5);
