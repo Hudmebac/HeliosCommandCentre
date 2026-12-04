@@ -30,7 +30,7 @@ const MAX_SCAN_TIMEOUT = 30;
 function createIpcLayer(container) {
   const {
     store, audit, auth, secrets, mqtt, datasource, telemetry, ai, recovery, alexaAccount, givenergy,
-    wifiLog, paths, getWindows, reloadPlugins, appMetrics,
+    wifiLog, watchedLog, skyInput, paths, getWindows, reloadPlugins, appMetrics,
   } = container;
 
   // Resolve the registry dynamically: enabling user plugins swaps the instance.
@@ -368,6 +368,8 @@ function createIpcLayer(container) {
       if (schema.isPlainObject(payload.givenergyTariff)) state.ui.givenergyTariff = payload.givenergyTariff;
       if (typeof payload.givenergyTab === 'string') state.ui.givenergyTab = payload.givenergyTab.slice(0, 20);
       if (typeof payload.wifiDir === 'string') state.ui.wifiDir = payload.wifiDir.trim().slice(0, 260);
+      if (typeof payload.watchedDir === 'string') state.ui.watchedDir = payload.watchedDir.trim().slice(0, 260);
+      if (typeof payload.skyHost === 'string') state.ui.skyHost = payload.skyHost.trim().slice(0, 120);
     }, 'ui-update').state.ui;
   }));
 
@@ -1222,6 +1224,23 @@ function createIpcLayer(container) {
   expose('helios:wifi:history', guard('app.read', async (payload) => {
     const state = store.get();
     return wifiLog.read({ dir: payload.dir || state.ui.wifiDir });
+  }));
+
+  expose('helios:youtube:history', guard('app.read', async (payload) => {
+    const state = store.get();
+    return watchedLog.read({ dir: payload.dir || state.ui.watchedDir });
+  }));
+
+  /* "On the Sky input" is the Fire TV's front window plus the puck's
+     reachability; the HDMI picture itself is never capturable. */
+  expose('helios:sky:now', guard('app.read', async (payload) => {
+    const state = store.get();
+    const tv = state.devices.find((device) => device.pluginId === 'androidtv' && device.host);
+    const puck = state.devices.find((device) => device.pluginId === 'sky' && device.host);
+    return skyInput.read({
+      serial: tv ? `${tv.host}:${tv.port || 5555}` : '',
+      skyHost: (payload && payload.skyHost) || (puck && puck.host) || state.ui.skyHost || '',
+    });
   }));
 
   expose('helios:data:action', guard('device.control', async (payload) => {

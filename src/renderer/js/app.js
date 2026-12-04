@@ -20,6 +20,7 @@ import * as aiView from './views/ai.js';
 import * as givenergyView from './views/givenergy.js';
 import * as givPortalView from './views/givportal.js';
 import * as wifiView from './views/wifi.js';
+import * as watchedView from './views/watched.js';
 import * as recoveryView from './views/recovery.js';
 import * as settingsView from './views/settings.js';
 
@@ -40,6 +41,7 @@ const VIEWS = {
   givenergy: givenergyView,
   givportal: givPortalView,
   wifi: wifiView,
+  watched: watchedView,
   recovery: recoveryView,
   settings: settingsView,
 };
@@ -55,6 +57,7 @@ const TITLES = {
   givenergy: 'GivEnergy',
   givportal: 'GivEnergy portal',
   wifi: 'WiFi',
+  watched: 'Watched',
   recovery: 'Recovery Centre',
   settings: 'Settings',
 };

@@ -120,6 +120,14 @@ contextBridge.exposeInMainWorld('helios', {
     history: (dir) => call('helios:wifi:history', { dir }),
   },
 
+  watched: {
+    history: (dir) => call('helios:youtube:history', { dir }),
+  },
+
+  sky: {
+    now: (skyHost) => call('helios:sky:now', { skyHost }),
+  },
+
   mqtt: {
     subscribe: (brokerUrl, topic) => call('helios:mqtt:subscribe', { brokerUrl, topic }),
     unsubscribe: (brokerUrl, topic) => call('helios:mqtt:unsubscribe', { brokerUrl, topic }),

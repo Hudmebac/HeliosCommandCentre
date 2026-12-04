@@ -238,6 +238,18 @@ const WIDGET_KINDS = [
     ],
   },
   {
+    id: 'skyinput',
+    label: 'Sky input',
+    group: 'Media',
+    description: 'Whether the TV is showing the Sky puck and whether the puck answers on the network.',
+    needsDevice: false,
+    defaultSize: [4, 3],
+    fields: [
+      f('skyHost', 'Sky puck host', 'text', { placeholder: '192.168.0.36' }),
+      f('refreshSec', 'Refresh (seconds)', 'number', { default: 5, min: 3, max: 60, step: 1 }),
+    ],
+  },
+  {
     id: 'wifi-link',
     label: 'Wi-Fi link',
     group: 'Network',
@@ -552,6 +564,7 @@ const DEFAULT_SETTINGS = {
   fireTvTileAdded: false,
   fireTvRefreshRaised: false,
   fireTvFastRefresh: false,
+  skyInputTileAdded: false,
   ai: {
     provider: 'ollama',
     baseUrl: 'http://127.0.0.1:11434',
@@ -856,7 +869,7 @@ function defaultState() {
     devices: [],
     widgetTemplates: [],
     plugins: { disabled: [], userPluginHashes: {} },
-    ui: { activeDashboardId: dashboards[0].id, sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null, givenergyTariff: null, givenergyTab: null, wifiDir: '' },
+    ui: { activeDashboardId: dashboards[0].id, sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null, givenergyTariff: null, givenergyTab: null, wifiDir: '', watchedDir: '', skyHost: '' },
   };
 }
 
@@ -957,7 +970,7 @@ function migrateState(raw) {
     }
     state.settings.themePresetVersion = THEME_PRESET_VERSION;
   }
-  state.ui = Object.assign({ activeDashboardId: '', sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null, givenergyTariff: null, wifiDir: '' }, isPlainObject(raw.ui) ? raw.ui : {});
+  state.ui = Object.assign({ activeDashboardId: '', sidebarCollapsed: false, lastView: 'dashboard', givenergyPortalUrl: 'https://givenergy.cloud/dashboard', givenergyLocalHost: '', givenergyKeyVerification: null, givenergyLocalControl: null, givenergyAllowance: null, givenergyTariff: null, wifiDir: '', watchedDir: '', skyHost: '' }, isPlainObject(raw.ui) ? raw.ui : {});
   state.plugins = Object.assign({ disabled: [], userPluginHashes: {} }, isPlainObject(raw.plugins) ? raw.plugins : {});
   state.dashboards = (Array.isArray(raw.dashboards) ? raw.dashboards : []).map(sanitiseDashboard);
   state.devices = (Array.isArray(raw.devices) ? raw.devices : []).map(sanitiseDevice);
@@ -1074,6 +1087,32 @@ function migrateState(raw) {
       }
     }
     state.settings.fireTvFastRefresh = true;
+  }
+  /* One tile that says whether the set is on the Sky input, next to the Fire TV
+     it belongs with. Added once, and never when a Sky input tile exists. */
+  if (!state.settings.skyInputTileAdded) {
+    const mediaDashboard = state.dashboards.find(
+      (dashboard) => dashboard.id === 'media' || /^media$/i.test(dashboard.name)
+    );
+    const hasTile = state.dashboards.some((dashboard) =>
+      dashboard.widgets.some((widget) => widget.kind === 'skyinput')
+    );
+    if (mediaDashboard && !hasTile) {
+      const slot = firstFreeSlot(mediaDashboard.widgets, 4, 3);
+      mediaDashboard.widgets = flowWidgets([
+        ...mediaDashboard.widgets,
+        sanitiseWidget({
+          kind: 'skyinput',
+          title: 'Sky input',
+          x: slot.x,
+          y: slot.y,
+          w: 4,
+          h: 3,
+          config: { refreshSec: 5 },
+        }),
+      ]);
+    }
+    state.settings.skyInputTileAdded = true;
   }
   const dashboardIds = new Set(state.dashboards.map((dashboard) => dashboard.id));
   if (!dashboardIds.has(state.ui.activeDashboardId)) {

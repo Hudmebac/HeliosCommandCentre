@@ -115,6 +115,12 @@ export const api = {
   wifi: {
     history: (dir) => call(bridge.wifi.history(dir)),
   },
+  watched: {
+    history: (dir) => call(bridge.watched.history(dir)),
+  },
+  sky: {
+    now: (skyHost) => call(bridge.sky.now(skyHost)),
+  },
   mqtt: {
     subscribe: (brokerUrl, topic) => call(bridge.mqtt.subscribe(brokerUrl, topic)),
     unsubscribe: (brokerUrl, topic) => call(bridge.mqtt.unsubscribe(brokerUrl, topic)),

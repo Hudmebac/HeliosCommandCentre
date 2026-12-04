@@ -2390,3 +2390,58 @@ webview.alexa-signin-frame {
 .firetv-blank[hidden] {
   display: none;
 }
+
+/* Watched: one bar per day with a watch in it. */
+.watched-days {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-height: 118px;
+  padding: 8px 2px 0;
+}
+.watched-day {
+  flex: 1;
+  min-width: 0;
+  height: 118px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.watched-bar-wrap {
+  width: 100%;
+  height: 76px;
+  display: flex;
+  align-items: flex-end;
+}
+.watched-bar {
+  width: 100%;
+  min-height: 3px;
+  border-radius: 4px 4px 2px 2px;
+  background: linear-gradient(180deg, var(--accent), rgba(232, 179, 91, 0.22));
+}
+.watched-day-count {
+  font-size: 11px;
+  color: var(--muted);
+}
+.watched-day-label {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  transform: rotate(-45deg);
+  transform-origin: center;
+}
+.watch-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.watch-link:hover,
+.watch-link:focus-visible {
+  text-decoration: underline;
+}

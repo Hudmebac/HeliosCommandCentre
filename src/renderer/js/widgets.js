@@ -1387,6 +1387,56 @@ const RENDERERS = {
     return { el, destroy: stop };
   },
 
+  skyinput(body, widget, ctx) {
+    const badge = h('span', { class: 'badge unknown' }, 'checking');
+    const headline = h('div', { class: 'big-value' }, '—');
+    const puck = h('div', { class: 'kv' }, h('span', 'Puck'), h('span', '—'));
+    const front = h('div', { class: 'kv' }, h('span', 'TV'), h('span', '—'));
+    const note = h('div', { class: 'hint' }, 'Reading the TV input…');
+    const el = h(
+      'div',
+      { class: 'stack', style: { gap: '5px', height: '100%' } },
+      h(
+        'div',
+        { style: { display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' } },
+        h('span', { class: 'hint' }, 'Input'),
+        badge
+      ),
+      headline,
+      front,
+      puck,
+      note
+    );
+    const stop = poll(async () => {
+      const result = await ctx.api.sky.now(widget.config.skyHost || undefined);
+      if (!result || !result.ok) {
+        badge.className = 'badge offline';
+        badge.textContent = 'unknown';
+        headline.textContent = '—';
+        front.lastChild.textContent = '—';
+        puck.lastChild.textContent = result && result.sky && result.sky.online ? 'online' : 'no answer';
+        note.textContent = truncate((result && result.error) || 'The television did not answer', 110);
+        return;
+      }
+      const on = Boolean(result.onSkyInput);
+      badge.className = `badge ${on ? 'online' : 'unknown'}`;
+      badge.textContent = on ? 'on Sky' : 'not on Sky';
+      headline.replaceChildren(
+        h(
+          'span',
+          { style: { 'font-size': '15px', 'font-weight': '700', opacity: on ? '1' : '0.72' } },
+          on ? 'Sky input' : 'Fire TV'
+        )
+      );
+      front.lastChild.textContent = result.top ? truncate(result.top.name || result.top.package, 26) : 'unknown';
+      puck.lastChild.textContent = result.sky && result.sky.online ? `online · ${result.skyHost}` : `no answer · ${result.skyHost}`;
+      note.textContent = on
+        ? `The set is showing the HDMI input · checked ${timeAgo(result.at)}`
+        : `Showing ${result.top ? result.top.name : 'the Fire TV'} · checked ${timeAgo(result.at)}`;
+    }, Math.max(3, Number(widget.config.refreshSec) || 5) * 1000);
+    return { el, destroy: stop };
+  },
+
   'wifi-link'(body, widget, ctx) {
     const band = h('span', { class: 'badge unknown' }, '—');
     const rate = h('div', { class: 'big-value' }, '—');

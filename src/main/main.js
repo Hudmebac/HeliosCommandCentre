@@ -28,6 +28,8 @@ const { createSecretStore } = require('./secrets');
 const { createGivEnergyClient } = require('./givenergy');
 const { createPortalReader } = require('./givenergy-portal');
 const { createWifiLog } = require('./wifi');
+const { createWatched } = require('./watched');
+const { createSkyInput } = require('./skyinput');
 const { createAuth } = require('./authz');
 const { createPluginRegistry } = require('./plugins/registry');
 const { createMqttManager } = require('./mqtt-manager');
@@ -176,6 +178,8 @@ async function boot() {
     electron: require('electron'),
   });
   const wifiLog = createWifiLog({ log });
+  const watchedLog = createWatched({ log });
+  const skyInput = createSkyInput({ log });
   const givenergy = createGivEnergyClient({
     secrets,
     http,
@@ -236,7 +240,7 @@ async function boot() {
   const container = {
     appVersion: app.getVersion(),
     store, audit, auth, secrets, registry: registryHolder.current, mqtt, datasource,
-    telemetry, ai, recovery, alexaAccount, givenergy, wifiLog, paths, log,
+    telemetry, ai, recovery, alexaAccount, givenergy, wifiLog, watchedLog, skyInput, paths, log,
     getWindows,
     reloadPlugins,
     openPopout: (options) => windows.createPopoutWindow(options),
@@ -445,6 +449,60 @@ async function runSmokeTest(window, container) {
       "typeof (window.helios && window.helios.devices && window.helios.devices.snapshot) === 'function'"
     );
     add('snapshot bridge exposed', snapshotBridge === true, String(snapshotBridge));
+    const watchedBridge = await window.webContents.executeJavaScript(`(async () => {
+      if (!window.helios || !window.helios.watched) return { error: 'watched bridge missing' };
+      const report = await window.helios.watched.history();
+      return {
+        answered: Boolean(report && typeof report === 'object'),
+        ok: Boolean(report && report.ok),
+        missing: Boolean(report && report.missing),
+        hasError: Boolean(report && report.error),
+        hasHint: Boolean(report && report.hint),
+      };
+    })()`);
+    add(
+      'watched export answers over the bridge',
+      Boolean(watchedBridge && !watchedBridge.error && watchedBridge.answered && (watchedBridge.ok || (watchedBridge.hasError && watchedBridge.hasHint))),
+      JSON.stringify(watchedBridge).slice(0, 240)
+    );
+    const skyBridge = await window.webContents.executeJavaScript(`(async () => {
+      if (!window.helios || !window.helios.sky) return { error: 'sky bridge missing' };
+      const now = await window.helios.sky.now();
+      return {
+        answered: Boolean(now && typeof now === 'object' && 'onSkyInput' in now),
+        onSkyInput: Boolean(now && now.onSkyInput),
+        top: now && now.top ? now.top.name : '',
+        skyOnline: now && now.sky ? now.sky.online : false,
+        error: (now && now.error) || '',
+      };
+    })()`);
+    add(
+      'Sky input answers over the bridge',
+      Boolean(skyBridge && !skyBridge.error && skyBridge.answered),
+      JSON.stringify(skyBridge).slice(0, 240)
+    );
+    const watchedPage = await window.webContents.executeJavaScript(`(async () => {
+      const button = document.querySelector('[data-nav="watched"]');
+      if (!button) return { error: 'watched nav missing' };
+      button.click();
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const title = document.querySelector('#view .page-title');
+      const view = document.getElementById('view');
+      const result = {
+        title: title ? title.textContent.trim() : '',
+        hasReadButton: [...view.querySelectorAll('button')].some((node) => /Read export/.test(node.textContent)),
+        text: view.innerText.replace(/\\s+/g, ' ').slice(0, 150),
+        errors: (window.__heliosErrors || []).slice(-2),
+      };
+      const back = document.querySelector('[data-nav="dashboard"]');
+      if (back) back.click();
+      return result;
+    })()`);
+    add(
+      'Watched page renders',
+      Boolean(watchedPage && !watchedPage.error && watchedPage.title === 'Watched' && watchedPage.hasReadButton && !watchedPage.errors.length),
+      JSON.stringify(watchedPage).slice(0, 280)
+    );
     add('shell mounted', dom.hasSidebar && dom.hasCanvas, dom.bodyText.replace(/\s+/g, ' '));
     const stub = require('node:http').createServer((req, res) => {
       if (req.url === '/api/status') {
