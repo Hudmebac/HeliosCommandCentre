@@ -202,6 +202,49 @@ function openNav(name) {
   if (VIEWS[name]) renderView(name);
 }
 
+/* A watched entry says "Sky" or "Fire TV": open the tile for that device on
+   whichever dashboard holds it (the Media dashboard, usually), highlighting it
+   for a moment. With no such tile the device row in Devices is highlighted. */
+async function showWatchedDevice(kind) {
+  const pluginId = kind === 'tv' ? 'androidtv' : 'sky';
+  const devices = (App.state ? App.state.devices : []).filter((device) => device.pluginId === pluginId);
+  const device = devices.find((entry) => entry.enabled !== false) || devices[0] || null;
+  const wants = kind === 'tv' ? ['media', 'skyinput'] : ['skyinput', 'media'];
+  let found = null;
+  for (const wanted of wants) {
+    for (const dashboard of (App.state ? App.state.dashboards : []) || []) {
+      const widget = (dashboard.widgets || []).find(
+        (entry) => entry.kind === wanted && (wanted === 'skyinput' || !device || entry.deviceId === device.id)
+      );
+      if (widget) {
+        found = { dashboard, widget };
+        break;
+      }
+    }
+    if (found) break;
+  }
+  if (found) {
+    if (!App.state.ui || App.state.ui.activeDashboardId !== found.dashboard.id) {
+      try {
+        App.state.ui = await api.ui.update({ activeDashboardId: found.dashboard.id });
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    }
+    renderView('dashboard');
+    setTimeout(() => {
+      const card = document.querySelector(`[data-widget-id="${found.widget.id}"]`);
+      if (!card) return;
+      card.classList.add('linked-flash');
+      card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      setTimeout(() => card.classList.remove('linked-flash'), 3200);
+    }, 150);
+    return;
+  }
+  renderView('devices');
+  if (device) setTimeout(() => devicesView.focusDevice(device.id), 120);
+}
+
 function renderView(name) {
   if (currentCleanup) {
     try {
@@ -342,6 +385,11 @@ function bindShell() {
   document.getElementById('btn-fit')?.addEventListener('click', fitToScreen);
   document.getElementById('btn-new-window')?.addEventListener('click', () => api.windows.newWindow());
   document.getElementById('btn-watched-file')?.addEventListener('click', () => watchedView.chooseHistoryFile());
+  document.addEventListener('helios:open-device', (event) => {
+    const kind = event && event.detail && event.detail.kind;
+    if (kind === 'sky' || kind === 'tv') showWatchedDevice(kind).catch((error) => toast(error.message, 'error'));
+  });
+  document.addEventListener('helios:open-watched', () => openNav('watched'));
   api.events.fullscreen?.((state) => syncFullscreenButton(Boolean(state && state.fullscreen)));
   document.getElementById('btn-theme-toggle')?.addEventListener('click', async () => {
     const { THEME_PRESETS, themeMeta } = await import('./theme.js');

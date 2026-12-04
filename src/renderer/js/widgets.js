@@ -1331,6 +1331,13 @@ const RENDERERS = {
         controls.append(h('button', { class: 'mini-btn', onclick: () => ctx.runCommand(device.id, id, {}) }, label));
       }
     }
+    controls.append(
+      h(
+        'button',
+        { class: 'mini-btn', title: 'Show what was watched on this TV', onclick: () => document.dispatchEvent(new CustomEvent('helios:open-watched')) },
+        'Watched'
+      )
+    );
     const el = h('div', { class: 'stack', style: { gap: '8px', height: '100%', 'justify-content': 'center' } }, title, sub, controls);
     function render(entry) {
       const state = (entry && entry.state) || {};
@@ -1399,6 +1406,8 @@ const RENDERERS = {
     });
     const note = h('div', { class: 'hint' }, 'Reading the TV input and the Sky inventory…');
     const scanButton = h('button', { type: 'button', class: 'mini-btn' }, 'Scan');
+    const historyButton = h('button', { type: 'button', class: 'mini-btn', title: 'Show what was watched on this TV' }, 'Watched');
+    historyButton.addEventListener('click', () => document.dispatchEvent(new CustomEvent('helios:open-watched')));
     const el = h(
       'div',
       { class: 'stack', style: { gap: '4px', height: '100%' } },
@@ -1423,7 +1432,7 @@ const RENDERERS = {
           },
         },
         h('span', { class: 'hint' }, 'Units'),
-        h('div', { style: { display: 'flex', gap: '6px', 'align-items': 'center' } }, unitsBadge, scanButton)
+        h('div', { style: { display: 'flex', gap: '6px', 'align-items': 'center' } }, unitsBadge, historyButton, scanButton)
       ),
       rows,
       note

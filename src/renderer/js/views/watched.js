@@ -227,13 +227,21 @@ export function render(host) {
       h(
         'td',
         null,
-        span
+        span && where !== 'off'
           ? h(
-              'span',
-              { class: `badge ${where === 'sky' ? 'online' : where === 'tv' ? 'unknown' : 'offline'}` },
-              where === 'sky' ? 'Sky' : where === 'tv' ? 'Fire TV' : KIND_LABEL[where] || '—'
+              'button',
+              {
+                class: `badge link ${where === 'sky' ? 'online' : 'unknown'}`,
+                title: where === 'sky' ? 'Open the Sky input on its dashboard' : 'Open the TV on its dashboard',
+                onclick: () =>
+                  document.dispatchEvent(new CustomEvent('helios:open-device', { detail: { kind: where } })),
+              },
+              where === 'sky' ? 'Sky' : 'Fire TV',
+              h('span', { 'aria-hidden': 'true' }, ' ↗')
             )
-          : h('span', { class: 'hint' }, 'not logged')
+          : span
+            ? h('span', { class: `badge ${where === 'off' ? 'offline' : 'unknown'}` }, KIND_LABEL[where] || '—')
+            : h('span', { class: 'hint' }, 'not logged')
       )
     );
   }
@@ -496,7 +504,7 @@ export function render(host) {
       h(
         'div',
         { class: 'hint' },
-        'Titles come from the export, which never signs in to YouTube; the Where column and the TV use panel come from the Fire TV itself, so a video is marked Sky only when the set was on that input at that minute. The picture itself is never captured.'
+        'Titles come from the export, which never signs in to YouTube; the Where column and the TV use panel come from the Fire TV itself, so a video is marked Sky only when the set was on that input at that minute. A Sky or Fire TV badge opens that device on its dashboard. The picture itself is never captured.'
       )
     );
   }

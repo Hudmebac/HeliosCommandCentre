@@ -711,6 +711,36 @@ async function runSmokeTest(window, container) {
       Boolean(watchedManage.empty && watchedManage.emptyHint && watchedManage.archive && watchedManage.archiveHint),
       JSON.stringify(watchedManage).slice(0, 320)
     );
+    /* A Watched row's Sky/Fire TV badge opens the tile for that device, or the
+       device row, without an unhandled error. */
+    const watchedLink = await window.webContents.executeJavaScript(`(async () => {
+      const nav = document.querySelector('[data-nav="watched"]');
+      if (!nav) return { error: 'watched nav missing' };
+      nav.click();
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const before = (window.__heliosErrors || []).length;
+      document.dispatchEvent(new CustomEvent('helios:open-device', { detail: { kind: 'tv' } }));
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      const title = document.querySelector('#view .page-title');
+      const after = (window.__heliosErrors || []).length;
+      const result = {
+        title: title ? title.textContent.trim() : '',
+        errors: after - before,
+      };
+      const back = document.querySelector('[data-nav="dashboard"]');
+      if (back) back.click();
+      return result;
+    })()`);
+    add(
+      'Watched opens the device it names',
+      Boolean(
+        watchedLink &&
+          !watchedLink.error &&
+          watchedLink.errors === 0 &&
+          (/dashboard$/.test(watchedLink.title) || watchedLink.title === 'Devices')
+      ),
+      JSON.stringify(watchedLink).slice(0, 240)
+    );
     add('shell mounted', dom.hasSidebar && dom.hasCanvas, dom.bodyText.replace(/\s+/g, ' '));
     const stub = require('node:http').createServer((req, res) => {
       if (req.url === '/api/status') {

@@ -214,7 +214,7 @@ function deviceRow(device, app, repaint, selectAll) {
   });
   return h(
     'tr',
-    { class: device.enabled === false ? 'muted' : '' },
+    { class: device.enabled === false ? 'muted' : '', dataset: { deviceId: device.id } },
     h('td', null, checkboxNode),
     h(
       'td',
@@ -269,12 +269,29 @@ function deviceRow(device, app, repaint, selectAll) {
         h('button', { class: 'mini-btn', onclick: () => probeDevice(device, app) }, 'Probe'),
         h('button', { class: 'mini-btn', onclick: () => openControl(device, app) }, 'Control'),
         h('button', { class: 'mini-btn', onclick: () => openAlexaGuide(device, app) }, 'Alexa'),
+        device.pluginId === 'androidtv' || device.pluginId === 'sky'
+          ? h(
+              'button',
+              { class: 'mini-btn', title: 'Show what was watched on this device', onclick: () => document.dispatchEvent(new CustomEvent('helios:open-watched')) },
+              'Watched'
+            )
+          : null,
         h('button', { class: 'mini-btn', onclick: () => openCredentialEditor(device, app) }, device.credentialId ? 'Credentials ✓' : 'Credentials'),
         h('button', { class: 'mini-btn', onclick: () => openDeviceEditor(device, () => app.reload()) }, 'Edit'),
         h('button', { class: 'mini-btn', onclick: () => removeDevice(device, app) }, 'Remove')
       )
     )
   );
+}
+
+/* Highlight a device row, so a link from Watched lands on it. */
+export function focusDevice(id) {
+  if (!id) return;
+  const row = document.querySelector(`#view tr[data-device-id="${CSS.escape(String(id))}"]`);
+  if (!row) return;
+  row.classList.add('device-focus');
+  row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  setTimeout(() => row.classList.remove('device-focus'), 3200);
 }
 
 function paintBulk(container, app) {

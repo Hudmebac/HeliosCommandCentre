@@ -776,6 +776,24 @@ table.table {
   color: var(--muted);
 }
 
+/* A badge that opens the device it names, and the tile or row it lands on. */
+.badge.link {
+  cursor: pointer;
+  border: 1px solid currentColor;
+}
+
+.badge.link:hover {
+  filter: brightness(1.25);
+}
+
+.widget.linked-flash,
+tr.device-focus {
+  outline: 2px solid var(--accent, #6ab0f3);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px rgba(106, 176, 243, 0.18);
+  transition: box-shadow 0.3s ease;
+}
+
 .badge.online {
   color: var(--success);
   border-color: color-mix(in srgb, var(--success) 40%, transparent);
