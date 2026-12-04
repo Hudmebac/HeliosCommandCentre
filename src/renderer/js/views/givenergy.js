@@ -933,13 +933,63 @@ export function render(host, app) {
     return `${days} day${days === 1 ? '' : 's'}`;
   }
 
+  /** The cloud allowance, when it is spent: today's usage comes free from
+      the LAN inverter instead. */
+  function allowanceSpent() {
+    const saved = App.state.ui && App.state.ui.givenergyAllowance;
+    const until = saved ? Number(saved.until) : 0;
+    return Number.isFinite(until) && until > Date.now() ? { until } : null;
+  }
+
+  const allowanceClock = (detail) =>
+    new Date(detail.until).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+
+  /** Today's local readings fill an all-day slot for free: the LAN inverter
+      holds the same totals the half-hourly read would price. */
+  function fillFromLocal() {
+    if (!latest || !latest.ok || latest.source !== 'local modbus') return false;
+    const day = new Date().toISOString().slice(0, 10);
+    if (tariff.from !== day || tariff.to !== day) return false;
+    const today = latest.today || {};
+    const importSlot = tariff.import.find((slot) => isAllDay(slot));
+    if (!importSlot || today.gridImport === undefined || today.gridImport === null) return false;
+    importSlot.kwh = String(today.gridImport);
+    const exportSlot = tariff.export.find((slot) => isAllDay(slot));
+    if (exportSlot && today.gridExport !== undefined && today.gridExport !== null) {
+      exportSlot.kwh = String(today.gridExport);
+    }
+    return true;
+  }
+
   async function calculateTariff() {
-    const unread = tariff.import.some(
+    const unread = () => tariff.import.some(
       (slot) => slot.kwh === undefined || slot.kwh === null || String(slot.kwh).trim() === ''
     );
-    if (unread) {
-      await useFlows();
-      return;
+    if (unread()) {
+      /* Local first: the LAN totals cost no call, and the cloud allowance is
+         often spent by the evening. */
+      if (fillFromLocal()) {
+        toast('Today’s usage came from the local inverter: no call spent.', 'ok');
+      } else if (!latest || !latest.ok) {
+        await refresh(false);
+        if (fillFromLocal()) {
+          toast('Today’s usage came from the local inverter: no call spent.', 'ok');
+        }
+      }
+      if (unread()) {
+        const spent = allowanceSpent();
+        if (spent) {
+          /* A spent allowance cannot succeed, so the read is not attempted:
+             the local totals can still price today in one all-day slot. */
+          toast(
+            `The cloud allowance is spent until ${allowanceClock(spent)}. The LAN inverter holds today’s totals only, so today needs one all-day slot; the split by slot needs the half-hourly read after the reset.`,
+            'error'
+          );
+          return;
+        }
+        await useFlows();
+        return;
+      }
     }
     try {
       tariffResult = await api.givenergy.tariff(tariff);
@@ -958,6 +1008,14 @@ export function render(host, app) {
   /** Real half-hourly flows fill the usage of each slot; a refused read
       leaves the slots exactly as they were. */
   async function useFlows() {
+    const spent = allowanceSpent();
+    if (spent) {
+      toast(
+        `The cloud allowance is spent until ${allowanceClock(spent)}: the half-hourly read is not attempted. Today’s readings from the local inverter are free.`,
+        'error'
+      );
+      return;
+    }
     try {
       const usage = await api.givenergy.flows({
         from: tariff.from,
@@ -981,7 +1039,11 @@ export function render(host, app) {
       );
       await calculateTariff();
     } catch (error) {
-      toast(`${error.message} The slots you entered are unchanged.`, 'error');
+      const local =
+        /allowance|429|rate-limited/i.test(error.message) && latest && latest.ok
+          ? ' Today’s readings come from the local inverter above, free.'
+          : '';
+      toast(`${error.message} The slots you entered are unchanged.${local}`, 'error');
     }
   }
 
@@ -1238,7 +1300,11 @@ export function render(host, app) {
               'span',
               { class: 'hint' },
               supplierChoices
-                ? `${supplierChoices.tariffs.length} tariffs published`
+                ? `${supplierChoices.tariffs.length} tariffs · ${
+                    supplierChoices.tariffs.filter((product) => product.direction === 'import').length
+                  } import · ${
+                    supplierChoices.tariffs.filter((product) => product.direction === 'export').length
+                  } export`
                 : 'the supplier’s open API needs no key'
             )
           ),
@@ -1262,6 +1328,7 @@ export function render(host, app) {
                   onchange: (event) => {
                     tariff.supplier.region = event.target.value;
                     draw();
+                    findSupplierTariffs();
                   },
                 },
                 ...SUPPLIER_REGIONS.map(([letter, name]) =>
@@ -1353,6 +1420,15 @@ export function render(host, app) {
               ...presets.map(([id, label]) => h('button', { class: 'ghost', onclick: () => choosePeriod(id) }, label)),
               h('span', { class: 'hint' }, 'weeks start on Sunday')
             ),
+            allowanceSpent()
+              ? h(
+                  'div',
+                  { class: 'hint' },
+                  `The cloud allowance is spent until ${allowanceClock(
+                    allowanceSpent()
+                  )}: today’s usage comes from the local inverter, free, in one all-day slot; the split by slot needs the half-hourly read after the reset.`
+                )
+              : null,
             h(
               'div',
               {
