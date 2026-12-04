@@ -107,6 +107,10 @@ export function render(host, app) {
   }
 
   let tariff = savedTariff(App.state.ui && App.state.ui.givenergyTariff);
+  /* The period opens on today: the inverter already holds today's usage. */
+  const dayStamp = (date) => date.toISOString().slice(0, 10);
+  if (!tariff.from) tariff.from = dayStamp(new Date());
+  if (!tariff.to) tariff.to = dayStamp(new Date());
   let tariffResult = null;
   let evPowerDraft = '';
   let evSessionDraft = '';
@@ -819,6 +823,13 @@ export function render(host, app) {
   }
 
   async function calculateTariff() {
+    const unread = tariff.import.some(
+      (slot) => slot.kwh === undefined || slot.kwh === null || String(slot.kwh).trim() === ''
+    );
+    if (unread) {
+      await useFlows();
+      return;
+    }
     try {
       tariffResult = await api.givenergy.tariff(tariff);
       toast(
@@ -918,7 +929,11 @@ export function render(host, app) {
         )
       );
     const SLOT_COLUMNS =
-      'minmax(0, 1.4fr) minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 1fr) minmax(0, 0.9fr) 34px';
+      'minmax(0, 1.35fr) minmax(0, 0.85fr) minmax(0, 0.85fr) minmax(0, 0.9fr) minmax(0, 0.9fr) 34px';
+    const kwhText = (slot) =>
+      slot.kwh === undefined || slot.kwh === null || String(slot.kwh).trim() === ''
+        ? '—'
+        : `${slot.kwh} kWh`;
     const slotRow = (kind, index, slot) =>
       h(
         'div',
@@ -934,7 +949,7 @@ export function render(host, app) {
         input(slot, kind, index, 'from', { type: 'time', title: 'Time from' }),
         input(slot, kind, index, 'to', { type: 'time', title: 'Time to' }),
         input(slot, kind, index, 'pencePerKwh', { type: 'number', min: 0, step: 0.01, title: 'Price per kWh' }),
-        input(slot, kind, index, 'kwh', { type: 'number', min: 0, step: 0.01, title: 'Usage in this slot, kWh' }),
+        h('span', { class: 'mono', style: { 'align-self': 'center' }, title: 'Usage read from the inverter' }, kwhText(slot)),
         h('button', { class: 'ghost', title: 'Remove this slot', onclick: () => removeSlot(kind, index) }, '✕')
       );
     /* A fresh node per direction: the same node cannot sit in two places. */
@@ -959,7 +974,7 @@ export function render(host, app) {
       h(
         'div',
         { class: 'hint' },
-        'Each slot has a name, the times it covers, its price per kWh and the usage in it. Empty times mean all day.'
+        'Each slot has a name, the times it covers and its price per kWh. The kWh is read from the inverter — the half-hourly flows, or today’s readings in an all-day slot — never typed. Empty times mean all day.'
       ),
       columnHead(),
       ...tariff[kind].map((slot, index) => slotRow(kind, index, slot)),
@@ -981,7 +996,7 @@ export function render(host, app) {
       };
     };
     /** Usage at each rate as a bar and a table: the report the user reads. */
-    const report = (title, lines, empty) => {
+    const report = (title, lines, empty, money) => {
       const colour = colourOf(lines);
       return h(
         'div',
@@ -1023,7 +1038,7 @@ export function render(host, app) {
                       h('th', null, 'Times'),
                       h('th', null, 'Rate'),
                       h('th', null, 'kWh'),
-                      h('th', null, 'Cost'),
+                      h('th', null, money),
                       h('th', null, 'Share')
                     )
                   ),
@@ -1075,7 +1090,7 @@ export function render(host, app) {
         h(
           'div',
           { class: 'hint' },
-          'Enter the import and export tariffs as time slots with a rate; the usage per slot comes from what you type, from the half-hourly flows, or from the today readings in an all-day slot. Nothing above the cloud line spends a call.'
+          'Enter the import and export tariffs as named time slots with a rate; the usage per slot is read from the half-hourly flows, or from today’s readings in an all-day slot. Nothing above the cloud line spends a call.'
         ),
         ...slots('import', 'Import'),
         ...slots('export', 'Export'),
@@ -1166,8 +1181,8 @@ export function render(host, app) {
                 stat('Standing', `£${(result.standingPence / 100).toFixed(2)}`, `${result.days} day${result.days === 1 ? '' : 's'}`),
                 stat('Effective', `${result.effectivePencePerKwh}p`, 'per kWh imported')
               ),
-              report('Import at each rate', result.importLines, 'Give the import tariff a slot and its usage.'),
-              report('Export at each rate', result.exportLines, 'No export slot: nothing is credited.'),
+              report('Import at each rate', result.importLines, 'Nothing was read for these slots yet.', 'Cost'),
+              report('Export at each rate', result.exportLines, 'No export slot: nothing is credited.', 'Value'),
               h(
                 'div',
                 { class: 'panel' },
@@ -1195,7 +1210,7 @@ export function render(host, app) {
                 )
               )
             )
-          : h('div', { class: 'hint' }, 'Fill the slots and the period, then Calculate cost.')
+          : h('div', { class: 'hint' }, 'Give each slot its rate, then Calculate cost: the usage is read from the inverter.')
       )
     );
   }
