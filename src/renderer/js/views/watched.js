@@ -1,13 +1,31 @@
 /* Watched: what the YouTube account has actually played.
-   Google Takeout exports the watch history as watch-history.html (or .json);
-   this page reads that export from a folder the owner picks and shows the
-   whole list, day by day, with a search, a daily history and a daily count.
-   It never writes to the export folder and never asks YouTube for anything. */
+   One setting: the watch-history file from Google Takeout (or the folder that
+   holds it). Everything else on the page is the history itself — day by day,
+   searchable. The file is only ever read. "Save a copy…" writes a JSON list
+   and a browser-readable page into any folder chosen at that moment. */
 import { h, timeAgo, formatNumber } from '../util.js';
 import { App } from '../state.js';
 import { api } from '../api.js';
 import { toast, field, textInput } from '../ui.js';
-import { openWatchedFinder } from '../watchedfolders.js';
+
+export async function chooseHistoryFile() {
+  let picked = null;
+  try {
+    picked = await api.watched.pickFile();
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  if (!picked || !picked.ok) return;
+  try {
+    App.state.ui = await api.ui.update({ watchedDir: picked.path });
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  document.querySelector('[data-nav="watched"]')?.click();
+  toast(`Watch history: ${picked.path.split(/[\\/]/).pop()}`, 'ok');
+}
 
 const REFRESH_MS = 60000;
 const PAGE = 120;
@@ -95,14 +113,15 @@ export function render(host) {
   let lastReport = null;
   let spans = [];
 
-  const folder = textInput((App.state.ui && App.state.ui.watchedDir) || '', {
-    placeholder: 'C:\\Users\\you\\Downloads\\Takeout',
-    'aria-label': 'YouTube export folder',
+  const location = textInput((App.state.ui && App.state.ui.watchedDir) || '', {
+    placeholder: 'watch-history.html — or the folder that holds it',
+    'aria-label': 'Watch history file or folder',
   });
-  const findButton = h('button', { class: 'ghost' }, 'Find folder…');
-  const selectButton = h('button', { class: 'ghost' }, 'Select folder…');
-  const status = h('div', { class: 'hint' }, 'Reading the YouTube export…');
-  const readButton = h('button', { class: 'primary' }, 'Read export');
+  const browseButton = h('button', { class: 'primary' }, 'Choose file…');
+  const folderButton = h('button', { class: 'ghost' }, 'Choose folder…');
+  const reloadButton = h('button', { class: 'ghost' }, 'Reload');
+  const saveCopyButton = h('button', { class: 'ghost', disabled: true }, 'Save a copy…');
+  const status = h('div', { class: 'hint' }, 'No watch history file chosen yet.');
   const bodyHost = h('div', { class: 'stack' });
 
   const search = textInput('', {
@@ -135,10 +154,9 @@ export function render(host) {
     )
   );
 
-  async function saveFolder() {
-    const text = folder.value.trim();
+  async function saveLocation() {
     try {
-      App.state.ui = await api.ui.update({ watchedDir: text });
+      App.state.ui = await api.ui.update({ watchedDir: location.value.trim() });
     } catch (error) {
       toast(error.message, 'error');
     }
@@ -146,18 +164,19 @@ export function render(host) {
 
   async function load() {
     const ticket = ++pending;
-    readButton.disabled = true;
-    status.textContent = 'Reading the YouTube export…';
+    reloadButton.disabled = true;
+    if (!location.value.trim()) status.textContent = 'No watch history file chosen yet.';
+    else status.textContent = 'Reading the watch history…';
     try {
       const [report, timeline, health] = await Promise.all([
-        api.watched.history(folder.value.trim() || undefined),
+        api.watched.history(location.value.trim() || undefined),
         api.tv.timeline().catch(() => null),
         api.watched.health().catch(() => null),
       ]);
       if (stopped || ticket !== pending) return;
       draw(report, timeline, health);
       status.textContent = report.ok
-        ? `${formatNumber(report.count, 0)} videos from ${report.file.split(/[\\/]/).pop()}${report.updatedAt ? ` · exported ${timeAgo(report.updatedAt)}` : ''}`
+        ? `${formatNumber(report.count, 0)} videos · ${report.file.split(/[\\/]/).pop()}${report.updatedAt ? ` · file updated ${timeAgo(report.updatedAt)}` : ''}`
         : report.error;
     } catch (error) {
       if (stopped || ticket !== pending) return;
@@ -175,7 +194,7 @@ export function render(host) {
         )
       );
     } finally {
-      if (!stopped) readButton.disabled = false;
+      if (!stopped) reloadButton.disabled = false;
     }
   }
 
@@ -282,6 +301,7 @@ export function render(host) {
   function draw(report, timeline, healthReport) {
     lastReport = report;
     spans = (timeline && timeline.spans) || [];
+    saveCopyButton.disabled = !report || !report.ok || !report.count;
     if (!report || !report.ok || !report.count) {
       bodyHost.replaceChildren(
         h(
@@ -293,8 +313,7 @@ export function render(host) {
             h('div', { class: 'section-title' }, 'No watch history yet'),
             h('div', { class: 'hint' }, (report && report.error) || 'The export has no watch entries.'),
             report && report.hint ? h('div', { class: 'hint' }, report.hint) : null,
-            report && report.file ? h('div', { class: 'hint mono' }, report.file) : null,
-            h('div', { class: 'hint' }, '')
+            report && report.file ? h('div', { class: 'hint mono' }, report.file) : null
           )
         )
       );
@@ -303,6 +322,7 @@ export function render(host) {
 
     visible = PAGE;
     query = search.value || '';
+    saveCopyButton.disabled = false;
     drawList();
 
     const days = (report.days || []).filter((day) => day.date !== 'unknown');
@@ -476,28 +496,55 @@ export function render(host) {
     visible += PAGE;
     drawList();
   });
-  findButton.addEventListener('click', openWatchedFinder);
-  selectButton.addEventListener('click', async () => {
+  async function applyPicked(picked) {
+    if (!picked || !picked.ok) return;
+    location.value = picked.path || picked.dir || '';
+    await saveLocation();
+    load();
+  }
+
+  browseButton.addEventListener('click', async () => {
     try {
-      const picked = await api.watched.choose();
-      if (!picked || !picked.ok) return;
-      folder.value = picked.dir;
-      await saveFolder();
-      load();
+      await applyPicked(await api.watched.pickFile());
     } catch (error) {
       toast(error.message, 'error');
     }
   });
-  readButton.addEventListener('click', () => load());
-  folder.addEventListener('keydown', (event) => {
+  folderButton.addEventListener('click', async () => {
+    try {
+      await applyPicked(await api.watched.choose());
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+  reloadButton.addEventListener('click', () => load());
+  saveCopyButton.addEventListener('click', async () => {
+    try {
+      const picked = await api.watched.choose();
+      if (!picked || !picked.ok) return;
+      saveCopyButton.disabled = true;
+      const result = await api.watched.publish({ dir: picked.dir, source: location.value.trim() });
+      if (!result.ok) {
+        toast(result.error || 'The copy could not be written', 'error');
+        return;
+      }
+      toast(`Saved ${formatNumber(result.count, 0)} videos to ${result.dir}`, 'ok');
+      status.textContent = `Copy saved to ${result.dir} · watched-list.json and watched-list.html`;
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      saveCopyButton.disabled = !(lastReport && lastReport.ok);
+    }
+  });
+  location.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return;
     event.preventDefault();
-    saveFolder().then(() => load());
+    saveLocation().then(() => load());
   });
-  folder.addEventListener('blur', () => {
+  location.addEventListener('blur', () => {
     const saved = ((App.state.ui && App.state.ui.watchedDir) || '').trim();
-    if (folder.value.trim() === saved) return;
-    saveFolder().then(() => load());
+    if (location.value.trim() === saved) return;
+    saveLocation().then(() => load());
   });
 
   host.replaceChildren(
@@ -511,7 +558,7 @@ export function render(host) {
         h(
           'div',
           { class: 'page-sub' },
-          'YouTube watch history from a Google Takeout export — the whole list, day by day, with a search and a daily history'
+          'When it played, what it played and which channel — read from your Google Takeout watch history'
         )
       )
     ),
@@ -521,8 +568,8 @@ export function render(host) {
       h(
         'div',
         { class: 'panel-head' },
-        h('h2', null, 'Export folder'),
-        h('span', { class: 'hint' }, 'Read-only · found from the nav bar too')
+        h('h2', null, 'Watch history file'),
+        h('span', { class: 'hint' }, 'Read-only')
       ),
       h(
         'div',
@@ -531,17 +578,18 @@ export function render(host) {
           'div',
           { class: 'field-grid' },
           field(
-            'Folder holding watch-history.html or .json',
-            folder,
-            'Google Takeout › YouTube and YouTube Music › history. The search looks a few folders deep, so the extracted Takeout folder itself works.'
+            'Google Takeout watch history',
+            location,
+            'In Takeout tick YouTube and YouTube Music, export, then extract the archive. Choose watch-history.html (or .json) here — or choose the folder that holds it.'
           )
         ),
         h(
           'div',
           { style: { display: 'flex', gap: '10px', 'align-items': 'center', 'flex-wrap': 'wrap' } },
-          readButton,
-          selectButton,
-          findButton,
+          browseButton,
+          folderButton,
+          reloadButton,
+          saveCopyButton,
           status
         )
       )

@@ -608,7 +608,9 @@ async function runSmokeTest(window, container) {
       const view = document.getElementById('view');
       const result = {
         title: title ? title.textContent.trim() : '',
-        hasReadButton: [...view.querySelectorAll('button')].some((node) => /Read export/.test(node.textContent)),
+        hasBrowseButton: [...view.querySelectorAll('button')].some((node) => /Choose file/.test(node.textContent)),
+        navFileButton: Boolean(document.getElementById('btn-watched-file')),
+        navSubButtons: document.querySelectorAll('.nav-item.nav-sub').length,
         text: view.innerText.replace(/\\s+/g, ' ').slice(0, 150),
         errors: (window.__heliosErrors || []).slice(-2),
       };
@@ -618,12 +620,19 @@ async function runSmokeTest(window, container) {
     })()`);
     add(
       'Watched page renders',
-      Boolean(watchedPage && !watchedPage.error && watchedPage.title === 'Watched' && watchedPage.hasReadButton && !watchedPage.errors.length),
+      Boolean(
+        watchedPage &&
+          !watchedPage.error &&
+          watchedPage.title === 'Watched' &&
+          watchedPage.hasBrowseButton &&
+          watchedPage.navFileButton &&
+          !watchedPage.errors.length
+      ),
       JSON.stringify(watchedPage).slice(0, 280)
     );
-    /* A throwaway export and output folder: the folder search and the publish
-       are exercised end to end, including the read-back of both files. */
-    const watchedFolders = await (async () => {
+    /* A throwaway export and output folder: choosing the file itself, then a
+       publish, are exercised end to end, including the read-back of both files. */
+    const watchedCopy = await (async () => {
       const fsx = require('node:fs');
       const osx = require('node:os');
       const source = fsx.mkdtempSync(path.join(osx.tmpdir(), 'helios-watch-src-'));
@@ -635,11 +644,12 @@ async function runSmokeTest(window, container) {
         '<html><body><div class="content-cell"><a href="https://www.youtube.com/watch?v=smoke12345">Watched Smoke Test Video</a><br>Smoke Channel<br>4 Dec 2026, 19:31:59 GMT<br></div></body></html>',
         'utf8'
       );
-      const found = await window.webContents.executeJavaScript(
-        `window.helios.watched.folders(${JSON.stringify({ around: source, query: '' })})`
+      const file = path.join(history, 'watch-history.html');
+      const direct = await window.webContents.executeJavaScript(
+        `window.helios.watched.history(${JSON.stringify(file)})`
       );
       const published = await window.webContents.executeJavaScript(
-        `window.helios.watched.publish(${JSON.stringify({ source, dir: out, remember: false })})`
+        `window.helios.watched.publish(${JSON.stringify({ source: file, dir: out })})`
       );
       const listFile = path.join(out, 'watched-list.json');
       const pageFile = path.join(out, 'watched-list.html');
@@ -654,8 +664,7 @@ async function runSmokeTest(window, container) {
       fsx.rmSync(source, { recursive: true, force: true });
       fsx.rmSync(out, { recursive: true, force: true });
       return {
-        folders: found && Array.isArray(found.folders) ? found.folders.length : -1,
-        foundPath: found && found.folders && found.folders[0] ? found.folders[0].path : '',
+        direct: Boolean(direct && direct.ok && direct.count === 1),
         ok: Boolean(published && published.ok),
         verified: Boolean(published && published.verified),
         count: (published && published.count) || 0,
@@ -665,19 +674,19 @@ async function runSmokeTest(window, container) {
       };
     })();
     add(
-      'Watched folder search finds the export and publish reads back',
+      'Watched reads the chosen file and publish reads back',
       Boolean(
-        watchedFolders.folders === 1 &&
-          watchedFolders.ok &&
-          watchedFolders.verified &&
-          watchedFolders.count === 1 &&
-          watchedFolders.written === 1 &&
-          watchedFolders.pageOk
+        watchedCopy.direct &&
+          watchedCopy.ok &&
+          watchedCopy.verified &&
+          watchedCopy.count === 1 &&
+          watchedCopy.written === 1 &&
+          watchedCopy.pageOk
       ),
-      JSON.stringify(watchedFolders).slice(0, 320)
+      JSON.stringify(watchedCopy).slice(0, 320)
     );
-    /* An empty folder and an unextracted Takeout zip are explained, and a
-       remembered publish folder that has gone away is cleared. */
+    /* An empty folder and an unextracted Takeout zip are explained in place,
+       so a wrong choice says what to do next rather than just failing. */
     const watchedManage = await (async () => {
       const fsx = require('node:fs');
       const osx = require('node:os');
@@ -689,27 +698,17 @@ async function runSmokeTest(window, container) {
       const zipReport = await window.webContents.executeJavaScript(
         `window.helios.watched.history(${JSON.stringify(empty)})`
       );
-      const dirs = await window.webContents.executeJavaScript('window.helios.watched.dirs()');
       fsx.rmSync(empty, { recursive: true, force: true });
       return {
         empty: Boolean(emptyReport && emptyReport.empty),
         emptyHint: /empty/i.test((emptyReport && emptyReport.hint) || ''),
         archive: Boolean(zipReport && zipReport.archives && zipReport.archives.includes('takeout-20261204.zip')),
-        archiveHint: /extract/i.test((zipReport && zipReport.hint) || ''),
-        publishCleared: Boolean(dirs && dirs.publishDir === ''),
-        publishExists: Boolean(dirs && dirs.publishExists) || !(dirs && dirs.publishDir),
+        archiveHint: /Extract All/.test((zipReport && zipReport.hint) || ''),
       };
     })();
     add(
-      'Watched explains an empty folder, a Takeout zip and a stale publish folder',
-      Boolean(
-        watchedManage.empty &&
-          watchedManage.emptyHint &&
-          watchedManage.archive &&
-          watchedManage.archiveHint &&
-          watchedManage.publishCleared &&
-          watchedManage.publishExists
-      ),
+      'Watched explains an empty folder and a Takeout zip',
+      Boolean(watchedManage.empty && watchedManage.emptyHint && watchedManage.archive && watchedManage.archiveHint),
       JSON.stringify(watchedManage).slice(0, 320)
     );
     add('shell mounted', dom.hasSidebar && dom.hasCanvas, dom.bodyText.replace(/\s+/g, ' '));

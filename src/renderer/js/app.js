@@ -9,7 +9,6 @@ import { applyTheme } from './theme.js';
 import { h, clear, timeAgo, formatNumber } from './util.js';
 import { toast, openModal, closeModal, confirmDialog, field, textInput } from './ui.js';
 import { renderBody } from './widgets.js';
-import { openWatchedFinder, openWatchedPublisher } from './watchedfolders.js';
 import { promptArgs } from './views/devices.js';
 import * as dashboardView from './views/dashboard.js';
 import * as devicesView from './views/devices.js';
@@ -342,8 +341,7 @@ function bindShell() {
   document.getElementById('btn-fullscreen')?.addEventListener('click', toggleFullscreen);
   document.getElementById('btn-fit')?.addEventListener('click', fitToScreen);
   document.getElementById('btn-new-window')?.addEventListener('click', () => api.windows.newWindow());
-  document.getElementById('btn-watched-find')?.addEventListener('click', openWatchedFinder);
-  document.getElementById('btn-watched-publish')?.addEventListener('click', openWatchedPublisher);
+  document.getElementById('btn-watched-file')?.addEventListener('click', () => watchedView.chooseHistoryFile());
   api.events.fullscreen?.((state) => syncFullscreenButton(Boolean(state && state.fullscreen)));
   document.getElementById('btn-theme-toggle')?.addEventListener('click', async () => {
     const { THEME_PRESETS, themeMeta } = await import('./theme.js');
@@ -386,8 +384,7 @@ function buildCommands() {
     { label: 'Add a device manually', kind: 'action', run: () => devicesView.openDeviceEditor(null, () => appApi.reload()) },
     { label: 'Fit Helios to this monitor', kind: 'action', run: fitToScreen },
     { label: 'Scan the network', kind: 'action', run: () => renderView('discovery') },
-    { label: 'Find the YouTube export folder', kind: 'action', run: openWatchedFinder },
-    { label: 'Publish the watch list', kind: 'action', run: openWatchedPublisher },
+    { label: 'Choose the watch history file', kind: 'action', run: () => watchedView.chooseHistoryFile() },
     { label: 'Export a backup', kind: 'action', run: async () => { const result = await api.recovery.export(); toast(`Backup written to ${result.file}`, 'ok'); } },
     { label: 'Toggle light / dark theme', kind: 'action', run: () => document.getElementById('btn-theme-toggle').click() },
     { label: 'Toggle full screen (F11)', kind: 'action', run: toggleFullscreen },

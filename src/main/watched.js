@@ -19,10 +19,6 @@ const MAX_FILE_BYTES = 150 * 1024 * 1024;
 const MAX_DEPTH = 6;
 const MAX_ENTRIES = 20000;
 const DAYS_LIMIT = 60;
-const SEARCH_DEPTH = 4;
-const SEARCH_MS = 6000;
-const SEARCH_LIMIT = 50;
-const SKIP_DIRS = /^(\.|\$recycle|system volume|appdata$|node_modules$|windows$|program files|programdata|onedrivetemp)/i;
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 const MONTHS = {
@@ -248,103 +244,6 @@ function hasExport(dir, depth) {
    folder is walked a few levels deep, folders that hold watch-history.html or
    .json are listed, and a typed query narrows the list. Bounded in time so a
    huge or cloud-synced folder cannot hang the call. */
-function searchFolders(request) {
-  const opts = request || {};
-  const home = os.homedir();
-  const around = String(opts.around || '').trim();
-  const explicit = String(opts.root || '').trim();
-  const query = String(opts.query || '').trim().toLowerCase();
-  const limit = Math.min(100, Math.max(5, Number(opts.limit) || SEARCH_LIMIT));
-  const deadline = Date.now() + SEARCH_MS;
-  const folders = [];
-  const archives = [];
-  let scanned = 0;
-  let stopped = false;
-
-  /* Where to look: the folder being searched, otherwise the export folder the
-     owner has set, its drive (F:\ when the export is F:\Watched List) and the
-     home folder. A search of the home folder alone misses a folder on another
-     drive, which is exactly where the export usually is. */
-  const roots = [];
-  const addRoot = (value) => {
-    const text = String(value || '').trim();
-    if (!text) return;
-    let resolved;
-    try {
-      resolved = path.resolve(text);
-    } catch {
-      return;
-    }
-    if (!fs.existsSync(resolved) || roots.includes(resolved)) return;
-    roots.push(resolved);
-  };
-  if (explicit) {
-    addRoot(explicit);
-  } else {
-    addRoot(around);
-    if (around) addRoot(path.parse(path.resolve(around)).root);
-    addRoot(home);
-  }
-  if (!roots.length) addRoot(home);
-
-  const match = (dir, name) =>
-    !query || name.toLowerCase().includes(query) || dir.toLowerCase().includes(query);
-
-  const walk = (dir, depth) => {
-    if (depth > SEARCH_DEPTH || folders.length >= limit || stopped) return;
-    if (Date.now() > deadline) {
-      stopped = true;
-      return;
-    }
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      if (folders.length >= limit || stopped) return;
-      const full = path.join(dir, entry.name);
-      if (entry.isFile()) {
-        /* A Takeout archive that was never extracted is worth saying out loud. */
-        if (/\.zip$/i.test(entry.name) && (archives.length < 20)) archives.push({ path: full, name: entry.name });
-        continue;
-      }
-      if (!entry.isDirectory() || SKIP_DIRS.test(entry.name)) continue;
-      scanned += 1;
-      if (!hasExport(full, 0)) {
-        walk(full, depth + 1);
-        continue;
-      }
-      if (!match(full, entry.name)) continue;
-      let modifiedAt = null;
-      try {
-        modifiedAt = fs.statSync(full).mtime.toISOString();
-      } catch {
-        /* a folder that cannot be stat'ed is still a result */
-      }
-      folders.push({ path: full, name: entry.name, parent: path.basename(dir) || dir, modifiedAt });
-    }
-  };
-
-  for (const root of roots) {
-    if (stopped) break;
-    walk(root, 0);
-  }
-  return {
-    ok: true,
-    root: roots[0] || home,
-    roots,
-    query,
-    folders,
-    archives,
-    count: folders.length,
-    scanned,
-    truncated: folders.length >= limit || stopped,
-  };
-}
-
 function escapeHtml(text) {
   return String(text === undefined || text === null ? '' : text).replace(/[&<>"']/g, (ch) =>
     ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;'
@@ -389,6 +288,17 @@ ${rows}
 }
 
 function findExport(folder) {
+  /* A single file can be chosen directly, which is the simplest way in. */
+  let direct = null;
+  try {
+    direct = fs.statSync(folder);
+  } catch {
+    direct = null;
+  }
+  if (direct && direct.isFile()) {
+    if (!/\.(html|json)$/i.test(folder)) return null;
+    return { file: folder, mtime: direct.mtimeMs, format: /\.json$/i.test(folder) ? 'json' : 'html' };
+  }
   const found = [];
   const walk = (dir, level) => {
     if (level > MAX_DEPTH || found.length > 40) return;
@@ -456,9 +366,8 @@ function createWatched(options) {
     if (!folder) {
       return Object.assign(base, {
         missing: true,
-        error: 'No folder is set for the YouTube export.',
-        hint:
-          'Google Takeout › YouTube and YouTube Music › history › watch-history.html (or .json). Extract the archive, then point this at the folder — the search looks a few folders deep, so the Takeout folder itself works.',
+        error: 'No watch history file is chosen.',
+        hint: 'In Google Takeout choose YouTube and YouTube Music, export, extract the archive, then choose watch-history.html (or .json) here.',
       });
     }
     const found = findExport(folder);
@@ -476,12 +385,12 @@ function createWatched(options) {
       const empty = !missing && entries.length === 0;
       log(`watched: no watch-history export in ${folder}`);
       const hint = missing
-        ? 'Google Takeout › YouTube and YouTube Music › history › watch-history.html (or .json). Extract the archive, then point this at the folder — the search looks a few folders deep.'
+        ? 'Choose a different file or folder.'
         : archives.length
-          ? `There is an archive here (${archives.slice(0, 3).join(', ')}) but it is not extracted. Right-click it › Extract All, then read this folder again — or extract it elsewhere and use Find folder.`
+          ? `Right-click ${archives[0]} › Extract All, then choose the extracted watch-history.html.`
           : empty
-            ? 'This folder is empty. Extract the Takeout archive into it, or use Select folder or Find folder to point at the folder the export was extracted to.'
-            : 'This folder holds no watch-history.html or .json and no Takeout archive. Use Find folder to search for the extracted export.';
+            ? 'This folder is empty — extract the Takeout archive into it, or choose the watch-history.html file itself.'
+            : 'Choose the watch-history.html (or .json) file itself, or the folder that holds it.';
       return Object.assign(base, {
         missing,
         empty,
@@ -631,14 +540,13 @@ function createWatched(options) {
     });
   }
 
-  return { read, publish, searchFolders, FILE_PATTERN, MAX_ENTRIES };
+  return { read, publish, FILE_PATTERN, MAX_ENTRIES };
 }
 
 module.exports = {
   createWatched,
   findExport,
   hasExport,
-  searchFolders,
   publishHtml,
   escapeHtml,
   parseWatchHistoryHtml,

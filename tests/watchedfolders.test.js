@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createWatched, searchFolders, escapeHtml, publishHtml } = require('../src/main/watched');
+const { createWatched, escapeHtml, publishHtml } = require('../src/main/watched');
 
 const HTML = [
   '<html><body>',
@@ -24,30 +24,18 @@ function tempFolder(files) {
   return root;
 }
 
-test('watched folders: the export is found a few folders deep and narrowed by a search', () => {
-  const root = tempFolder({
-    'Takeout/YouTube and YouTube Music/history/watch-history.html': HTML,
-    'pictures': '',
-    'archive/notes.txt': 'not an export',
-  });
-  const found = searchFolders({ root });
-  assert.equal(found.ok, true);
-  assert.equal(found.count, 1, 'the picture folder does not hold an export');
-  assert.match(found.folders[0].path.replace(/\\/g, '/'), /Takeout$/);
+test('watched: choosing the watch-history file itself reads it directly', () => {
+  const root = tempFolder({ 'Takeout/YouTube and YouTube Music/history/watch-history.html': HTML });
+  const file = path.join(root, 'Takeout', 'YouTube and YouTube Music', 'history', 'watch-history.html');
 
-  const narrowed = searchFolders({ root, query: 'takeout' });
-  assert.equal(narrowed.count, 1);
+  const report = createWatched({}).read({ dir: file });
+  assert.equal(report.ok, true);
+  assert.equal(report.file, file);
+  assert.equal(report.count, 1);
+  assert.equal(report.entries[0].channel, 'Mumbo Jumbo');
 
-  const missed = searchFolders({ root, query: 'wedding' });
-  assert.equal(missed.count, 0);
-});
-
-test('watched folders: with no root the search covers the export folder and its drive', () => {
-  const root = tempFolder({ 'Takeout/history/watch-history.html': HTML });
-  const found = searchFolders({ around: root });
-  assert.equal(found.count, 1);
-  assert.ok(found.roots.includes(root), 'the folder being managed is searched');
-  assert.ok(found.roots.length >= 1);
+  /* Choosing the folder that holds it works just as well. */
+  assert.equal(createWatched({}).read({ dir: root }).count, 1);
 });
 
 test('watched folders: a publish writes both files, day by day, and reads them back', () => {
@@ -80,6 +68,10 @@ test('watched folders: a publish with no export, no folder or a bad answer is ex
   const emptyRead = createWatched({}).publish({ source: empty, dir: fs.mkdtempSync(path.join(os.tmpdir(), 'helios-out-')) });
   assert.equal(emptyRead.ok, false);
   assert.match(emptyRead.error, /no extracted watch export|not found|No watch export/i);
+
+  const noSource = createWatched({}).publish({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'helios-out-')) });
+  assert.equal(noSource.ok, false);
+  assert.match(noSource.error, /No watch history file/i);
 
   /* Publishing into a folder that does not exist yet creates it. */
   const missing = path.join(os.tmpdir(), `helios-missing-out-${Date.now()}`);

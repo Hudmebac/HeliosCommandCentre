@@ -370,7 +370,6 @@ function createIpcLayer(container) {
       if (typeof payload.givenergyTab === 'string') state.ui.givenergyTab = payload.givenergyTab.slice(0, 20);
       if (typeof payload.wifiDir === 'string') state.ui.wifiDir = payload.wifiDir.trim().slice(0, 260);
       if (typeof payload.watchedDir === 'string') state.ui.watchedDir = payload.watchedDir.trim().slice(0, 260);
-      if (typeof payload.watchedPublishDir === 'string') state.ui.watchedPublishDir = payload.watchedPublishDir.trim().slice(0, 260);
       if (typeof payload.skyHost === 'string') state.ui.skyHost = payload.skyHost.trim().slice(0, 120);
     }, 'ui-update').state.ui;
   }));
@@ -1233,43 +1232,38 @@ function createIpcLayer(container) {
     return watchedLog.read({ dir: payload.dir || state.ui.watchedDir });
   }));
 
-  /* Folder search: find the export instead of typing a path. Without a root
-     the search covers the export folder, its drive and the home folder. */
-  expose('helios:youtube:folders', guard('app.read', async (payload) => {
-    const state = store.get();
-    return watchedLog.searchFolders(Object.assign({}, payload || {}, { around: (payload && payload.around) || state.ui.watchedDir }));
+  /* Choose the watch-history file itself: the simplest way in, and it works
+     whether the owner extracted the whole Takeout archive or only the file. */
+  expose('helios:watched:pick', guard('app.read', async () => {
+    const parent = (getWindows() || [])[0] || BrowserWindow.getFocusedWindow();
+    const picked = parent
+      ? await dialog.showOpenDialog(parent, {
+          title: 'Choose watch-history.html or watch-history.json',
+          properties: ['openFile'],
+          filters: [
+            { name: 'YouTube watch history', extensions: ['html', 'json'] },
+            { name: 'All files', extensions: ['*'] },
+          ],
+        })
+      : await dialog.showOpenDialog({
+          title: 'Choose watch-history.html or watch-history.json',
+          properties: ['openFile'],
+          filters: [
+            { name: 'YouTube watch history', extensions: ['html', 'json'] },
+            { name: 'All files', extensions: ['*'] },
+          ],
+        });
+    if (picked.canceled || !picked.filePaths.length) return { ok: false, canceled: true };
+    return { ok: true, path: picked.filePaths[0] };
   }));
 
-  /* The two watched folders for the dialogs: a remembered publish folder that
-     has gone away (a temp folder from an earlier run) is cleared here. */
-  expose('helios:watched:dirs', guard('app.read', async () => {
-    const state = store.get();
-    const publishDir = String(state.ui.watchedPublishDir || '').trim();
-    let publishExists = false;
-    if (publishDir) {
-      try {
-        publishExists = fs.statSync(publishDir).isDirectory();
-      } catch {
-        publishExists = false;
-      }
-    }
-    if (publishDir && !publishExists) {
-      updateState((next) => { next.ui.watchedPublishDir = ''; }, 'watched-dirs');
-      return { watchedDir: state.ui.watchedDir, publishDir: '', publishExists: false, cleared: publishDir };
-    }
-    return { watchedDir: state.ui.watchedDir, publishDir, publishExists };
-  }));
-
-  /* Publish the whole list and a readable history page into a folder the owner
-     defines, then read both files back to confirm the write. */
+  /* Write a copy of the watch list and a readable page into a folder, then
+     read both files back to confirm the write. Nothing is remembered: the
+     next copy is whatever folder the owner picks then. */
   expose('helios:youtube:publish', guard('app.read', async (payload) => {
     const state = store.get();
-    const dir = String((payload && payload.dir) || state.ui.watchedPublishDir || '').trim();
+    const dir = String((payload && payload.dir) || '').trim();
     const result = watchedLog.publish({ dir, source: (payload && payload.source) || state.ui.watchedDir });
-    const remember = !(payload && payload.remember === false);
-    if (remember && result.ok && dir && dir !== state.ui.watchedPublishDir) {
-      updateState((next) => { next.ui.watchedPublishDir = dir.slice(0, 260); }, 'watched-publish');
-    }
     audit.append({
       role: auth.role(),
       action: 'watched.publish',
