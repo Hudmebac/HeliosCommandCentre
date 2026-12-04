@@ -121,6 +121,8 @@ export const api = {
   },
   sky: {
     now: (skyHost) => call(bridge.sky.now(skyHost)),
+    devices: () => call(bridge.sky.devices()),
+    scan: () => call(bridge.sky.scan()),
   },
   tv: {
     timeline: (since) => call(bridge.tv.timeline(since)),

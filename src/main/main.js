@@ -31,6 +31,7 @@ const { createWifiLog } = require('./wifi');
 const { createWatched } = require('./watched');
 const { createSkyInput } = require('./skyinput');
 const { createTvTimeline } = require('./tvtimeline');
+const { createSkyTracker } = require('./skytracker');
 const { createAuth } = require('./authz');
 const { createPluginRegistry } = require('./plugins/registry');
 const { createMqttManager } = require('./mqtt-manager');
@@ -182,6 +183,14 @@ async function boot() {
   const watchedLog = createWatched({ log });
   const skyInput = createSkyInput({ log });
   const tvTimeline = createTvTimeline({ file: path.join(paths.DATA_DIR, 'tv-timeline.jsonl'), log });
+  const skyTracker = createSkyTracker({
+    store,
+    log,
+    subnet: () => {
+      const settings = store.get().settings.netScan || {};
+      return String(settings.subnet || '').trim() || '192.168.0.';
+    },
+  });
   const givenergy = createGivEnergyClient({
     secrets,
     http,
@@ -242,7 +251,7 @@ async function boot() {
   const container = {
     appVersion: app.getVersion(),
     store, audit, auth, secrets, registry: registryHolder.current, mqtt, datasource,
-    telemetry, ai, recovery, alexaAccount, givenergy, wifiLog, watchedLog, skyInput, tvTimeline, paths, log,
+    telemetry, ai, recovery, alexaAccount, givenergy, wifiLog, watchedLog, skyInput, tvTimeline, skyTracker, paths, log,
     getWindows,
     reloadPlugins,
     openPopout: (options) => windows.createPopoutWindow(options),
@@ -281,7 +290,7 @@ async function boot() {
   if (state0.settings.allowUserPlugins) {
     log(`user plugins enabled: ${registryHolder.current.diagnostics().loaded}`);
   }
-  services = { store, telemetry, mqtt, registryHolder, alexaAccount, usageTimer, portal, tvTimeline };
+  services = { store, telemetry, mqtt, registryHolder, alexaAccount, usageTimer, portal, tvTimeline, skyTracker };
   return container;
 }
 
@@ -339,6 +348,7 @@ if (!app.requestSingleInstanceLock() && !isSmoke) {
         const tv = state.devices.find((device) => device.pluginId === 'androidtv' && device.host);
         return tv ? `${tv.host}:${tv.port || 5555}` : '';
       });
+      container.skyTracker.start();
       const window = createWindow({ hidden: isSmoke });
       if (isSmoke) {
         const result = await runSmokeTest(window, container);
@@ -369,6 +379,7 @@ if (!app.requestSingleInstanceLock() && !isSmoke) {
       services.mqtt.closeAll();
       services.alexaAccount.stop();
       services.tvTimeline.stop();
+      services.skyTracker.stop();
     }
   });
 }
@@ -503,6 +514,21 @@ async function runSmokeTest(window, container) {
       'TV timeline answers over the bridge',
       Boolean(timelineBridge && !timelineBridge.error && timelineBridge.answered),
       JSON.stringify(timelineBridge).slice(0, 240)
+    );
+    const skyInventory = await window.webContents.executeJavaScript(`(async () => {
+      if (!window.helios || !window.helios.sky || typeof window.helios.sky.devices !== 'function') return { error: 'sky devices bridge missing' };
+      const inventory = await window.helios.sky.devices();
+      return {
+        answered: Boolean(inventory && Array.isArray(inventory.units)),
+        total: (inventory && inventory.total) || 0,
+        online: (inventory && inventory.online) || 0,
+        names: (inventory && inventory.units ? inventory.units : []).map((unit) => unit.name || unit.ip).slice(0, 8),
+      };
+    })()`);
+    add(
+      'Sky inventory answers over the bridge',
+      Boolean(skyInventory && !skyInventory.error && skyInventory.answered),
+      JSON.stringify(skyInventory).slice(0, 300)
     );
     const healthBridge = await window.webContents.executeJavaScript(`(async () => {
       if (!window.helios || !window.helios.watched || typeof window.helios.watched.health !== 'function') return { error: 'health bridge missing' };

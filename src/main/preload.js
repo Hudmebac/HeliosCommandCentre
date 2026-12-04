@@ -127,6 +127,8 @@ contextBridge.exposeInMainWorld('helios', {
 
   sky: {
     now: (skyHost) => call('helios:sky:now', { skyHost }),
+    devices: () => call('helios:sky:devices', {}),
+    scan: () => call('helios:sky:scan', {}),
   },
 
   tv: {

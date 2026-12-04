@@ -250,6 +250,17 @@ const WIDGET_KINDS = [
     ],
   },
   {
+    id: 'skylist',
+    label: 'Sky units',
+    group: 'Media',
+    description: 'Every Sky Stream or Sky Glass unit Helios has seen, online or off.',
+    needsDevice: false,
+    defaultSize: [5, 4],
+    fields: [
+      f('refreshSec', 'Refresh (seconds)', 'number', { default: 30, min: 10, max: 120, step: 5 }),
+    ],
+  },
+  {
     id: 'wifi-link',
     label: 'Wi-Fi link',
     group: 'Network',
@@ -565,6 +576,7 @@ const DEFAULT_SETTINGS = {
   fireTvRefreshRaised: false,
   fireTvFastRefresh: false,
   skyInputTileAdded: false,
+  skyListTileAdded: false,
   ai: {
     provider: 'ollama',
     baseUrl: 'http://127.0.0.1:11434',
@@ -1113,6 +1125,32 @@ function migrateState(raw) {
       ]);
     }
     state.settings.skyInputTileAdded = true;
+  }
+  /* One tile that lists every Sky unit Helios has seen, awake or asleep,
+     beside the Sky input tile. Added once, never when one already exists. */
+  if (!state.settings.skyListTileAdded) {
+    const mediaDashboard = state.dashboards.find(
+      (dashboard) => dashboard.id === 'media' || /^media$/i.test(dashboard.name)
+    );
+    const hasTile = state.dashboards.some((dashboard) =>
+      dashboard.widgets.some((widget) => widget.kind === 'skylist')
+    );
+    if (mediaDashboard && !hasTile) {
+      const slot = firstFreeSlot(mediaDashboard.widgets, 5, 4);
+      mediaDashboard.widgets = flowWidgets([
+        ...mediaDashboard.widgets,
+        sanitiseWidget({
+          kind: 'skylist',
+          title: 'Sky units',
+          x: slot.x,
+          y: slot.y,
+          w: 5,
+          h: 4,
+          config: { refreshSec: 30 },
+        }),
+      ]);
+    }
+    state.settings.skyListTileAdded = true;
   }
   const dashboardIds = new Set(state.dashboards.map((dashboard) => dashboard.id));
   if (!dashboardIds.has(state.ui.activeDashboardId)) {

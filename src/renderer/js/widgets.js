@@ -1437,6 +1437,81 @@ const RENDERERS = {
     return { el, destroy: stop };
   },
 
+  skylist(body, widget, ctx) {
+    const badge = h('span', { class: 'badge unknown' }, '—');
+    const rows = h('div', { class: 'stack', style: { gap: '4px', flex: '1', 'overflow-y': 'auto', 'min-height': '0' } });
+    const note = h('div', { class: 'hint' }, 'Reading the Sky inventory…');
+    const scanButton = h('button', { type: 'button', class: 'mini-btn' }, 'Scan');
+    const el = h(
+      'div',
+      { class: 'stack', style: { gap: '6px', height: '100%' } },
+      h(
+        'div',
+        { style: { display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' } },
+        h('span', { class: 'hint' }, 'Sky units'),
+        badge
+      ),
+      rows,
+      h(
+        'div',
+        { style: { display: 'flex', gap: '6px', 'align-items': 'center', 'flex-wrap': 'wrap' } },
+        scanButton,
+        note
+      )
+    );
+    let busy = false;
+    function draw(inventory) {
+      const units = (inventory && inventory.units) || [];
+      const online = (inventory && inventory.online) || 0;
+      badge.className = `badge ${online ? 'online' : units.length ? 'unknown' : 'offline'}`;
+      badge.textContent = `${online} of ${units.length} on`;
+      rows.replaceChildren(
+        ...(units.length
+          ? units.map((unit) =>
+              h(
+                'div',
+                { class: 'kv' },
+                h(
+                  'span',
+                  null,
+                  h('span', { class: `badge ${unit.online ? 'online' : 'offline'}` }, unit.online ? 'on' : 'off'),
+                  ` ${unit.name || unit.ip}`
+                ),
+                h(
+                  'span',
+                  { class: 'hint' },
+                  unit.online ? 'online' : unit.lastSeen ? `off · seen ${timeAgo(unit.lastSeen)}` : 'off'
+                )
+              )
+            )
+          : [h('div', { class: 'hint' }, 'No Sky unit has been seen yet. Scan while one is on — after that it stays in this list when it goes off.')])
+      );
+      note.textContent = inventory && inventory.lastScanAt
+        ? `Swept ${timeAgo(inventory.lastScanAt)} · units are remembered while off`
+        : 'Units are remembered while off';
+    }
+    async function refresh() {
+      const inventory = await ctx.api.sky.devices().catch(() => null);
+      draw(inventory || { units: [], online: 0 });
+    }
+    scanButton.addEventListener('click', async () => {
+      if (busy) return;
+      busy = true;
+      scanButton.disabled = true;
+      note.textContent = 'Sweeping the LAN for Sky units…';
+      try {
+        draw(await ctx.api.sky.scan());
+      } catch (error) {
+        note.textContent = truncate(error.message, 100);
+      } finally {
+        busy = false;
+        scanButton.disabled = false;
+      }
+    });
+    const stop = poll(refresh, Math.max(10, Number(widget.config.refreshSec) || 30) * 1000);
+    return { el, destroy: stop };
+  },
+
   'wifi-link'(body, widget, ctx) {
     const band = h('span', { class: 'badge unknown' }, '—');
     const rate = h('div', { class: 'big-value' }, '—');

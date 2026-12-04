@@ -31,7 +31,7 @@ const MAX_SCAN_TIMEOUT = 30;
 function createIpcLayer(container) {
   const {
     store, audit, auth, secrets, mqtt, datasource, telemetry, ai, recovery, alexaAccount, givenergy,
-    wifiLog, watchedLog, skyInput, tvTimeline, paths, getWindows, reloadPlugins, appMetrics,
+    wifiLog, watchedLog, skyInput, tvTimeline, skyTracker, paths, getWindows, reloadPlugins, appMetrics,
   } = container;
 
   // Resolve the registry dynamically: enabling user plugins swaps the instance.
@@ -1246,6 +1246,20 @@ function createIpcLayer(container) {
 
   expose('helios:tv:timeline', guard('app.read', async (payload) =>
     tvTimeline.read({ since: payload && payload.since })));
+
+  expose('helios:sky:devices', guard('app.read', async () => skyTracker.read()));
+
+  expose('helios:sky:scan', guard('device.configure', async () => {
+    const result = await skyTracker.scanNow();
+    audit.append({
+      role: auth.role(),
+      action: 'sky.scan',
+      target: 'LAN',
+      result: 'ok',
+      detail: { units: result.total, online: result.online },
+    });
+    return result;
+  }));
 
   /* Sky input time against export entries: has the history stopped recording? */
   expose('helios:youtube:health', guard('app.read', async () => {
