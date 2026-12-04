@@ -1263,21 +1263,63 @@ test('suppliers: the list names each supplier and whether it has an open feed', 
   const found = client.suppliers();
   assert.deepEqual(found.suppliers.map((entry) => entry.id), ['octopus', 'edf']);
   assert.equal(found.suppliers[0].open, true);
-  assert.equal(found.suppliers[1].open, false);
+  assert.equal(found.suppliers[1].open, true);
   assert.equal(found.suppliers[1].name, 'EDF Energy');
   assert.equal(http.calls.length, 0);
 });
 
-test('suppliers: EDF has no open feed, so its list and rates are asked for by hand', async () => {
+test('suppliers: EDF names its tariffs and reads the published regional table', async () => {
+  const html = `<table>
+    <thead><tr>
+      <th>Region</th><th>Peak rate</th><th>Off-peak rate</th><th>Standing charge</th>
+    </tr></thead>
+    <tbody>
+      <tr><th>North West England</th><td>36.70p/kWh</td><td>6.66p/kWh</td><td>50.83p/day</td></tr>
+      <tr><th>Southern England</th><td>36.37p/kWh</td><td>6.66p/kWh</td><td>52.97p/day</td></tr>
+    </tbody>
+  </table>`;
   const http = cloud([]);
+  http.request = async (url) => {
+    http.calls.push(url);
+    return { ok: true, status: 200, body: html, json: null };
+  };
   const client = createGivEnergyClient({ secrets: secretStore(null), http });
-  await assert.rejects(
-    () => client.supplierTariffs({ supplier: 'edf', region: 'H' }),
-    /publishes no open tariff list/
-  );
-  await assert.rejects(
-    () => client.supplierRates({ supplier: 'edf', region: 'H', code: 'X' }),
-    /publishes no open rate feed/
-  );
+  const list = await client.supplierTariffs({ supplier: 'edf', region: 'H' });
+  assert.deepEqual(list.tariffs.map((tariff) => tariff.code), [
+    'EDF-STANDARD-VARIABLE',
+    'EDF-GOELECTRIC',
+    'EDF-SIMPLY-FIXED',
+    'EDF-SIMPLY-TRACKER',
+  ]);
   assert.equal(http.calls.length, 0);
+  const rates = await client.supplierRates({ supplier: 'edf', region: 'H', code: 'EDF-GOELECTRIC' });
+  assert.deepEqual(rates.slots, [
+    { from: '23:00', to: '06:00', pencePerKwh: 6.66 },
+    { from: '06:00', to: '23:00', pencePerKwh: 36.37 },
+  ]);
+  assert.equal(rates.standingPencePerDay, 52.97);
+  assert.ok(http.calls[0].endsWith('/tariffs/goelectric'));
+});
+
+test('suppliers: EDF single-rate tariffs fill one all-day slot, and a page without the region is refused', async () => {
+  const single = `<table><thead><tr><th>Region</th><th>Unit rate</th><th>Standing charge</th></tr></thead>
+    <tbody><tr><th>London</th><td>25.60p/kWh</td><td>57.23p/day</td></tr></tbody></table>`;
+  const http = cloud([]);
+  http.request = async (url) => ({ ok: true, status: 200, body: single, json: null, url });
+  const client = createGivEnergyClient({ secrets: secretStore(null), http });
+  const rates = await client.supplierRates({
+    supplier: 'edf',
+    region: 'C',
+    code: 'EDF-STANDARD-VARIABLE',
+  });
+  assert.deepEqual(rates.slots, [{ from: '', to: '', pencePerKwh: 25.6 }]);
+  assert.equal(rates.standingPencePerDay, 57.23);
+  await assert.rejects(
+    () => client.supplierRates({ supplier: 'edf', region: 'H', code: 'EDF-STANDARD-VARIABLE' }),
+    /no row for region H/
+  );
+  await assert.rejects(
+    () => client.supplierRates({ supplier: 'edf', region: 'H', code: 'EDF-UNKNOWN' }),
+    /Pick one of EDF/
+  );
 });

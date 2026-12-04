@@ -161,6 +161,7 @@ export function render(host, app) {
   let supplierError = '';
   let suppliers = null;
   let suppliersTried = false;
+  let supplierListFor = '';
   let evPowerDraft = '';
   let evSessionDraft = '';
 
@@ -880,6 +881,9 @@ export function render(host, app) {
         code: tariff.supplier.importCode,
       });
       tariff.import = filled(incoming.slots);
+      if (incoming.standingPencePerDay !== undefined && incoming.standingPencePerDay !== null) {
+        tariff.standingPencePerDay = String(incoming.standingPencePerDay);
+      }
       if (tariff.supplier.exportCode) {
         const outgoing = await api.givenergy.supplierRates({
           supplier: tariff.supplier.id,
@@ -1082,6 +1086,12 @@ export function render(host, app) {
         .finally(() => {
           if (!disposed) draw();
         });
+    }
+    /* The saved supplier's tariffs are read once the panel opens, so the
+       choices are there without pressing anything. */
+    if (!supplierChoices && supplierListFor !== tariff.supplier.id) {
+      supplierListFor = tariff.supplier.id;
+      setTimeout(() => findSupplierTariffs(), 0);
     }
     const presets = [
       ['today', 'Today'],
@@ -1363,7 +1373,7 @@ export function render(host, app) {
           h(
             'span',
             { class: 'hint' },
-            supplierBusy ? 'reading…' : open ? 'sourced from the supplier' : 'no open feed — your rates'
+            supplierBusy ? 'reading…' : 'sourced from the supplier'
           )
         ),
         h(

@@ -1268,17 +1268,134 @@ function createGivEnergyClient(options) {
 
   const SUPPLIERS = [
     { id: 'octopus', name: 'Octopus Energy', base: 'https://api.octopus.energy/v1' },
-    /* EDF publishes no open tariff feed: it is still a supplier the tariff
-       can record, but its tariff name and rates are the user's to enter and
-       save with the rest. */
+    /* EDF serves its prices as PDFs, not JSON: the published regional table
+       is read from the tariff listing, and the rates stay editable. */
     { id: 'edf', name: 'EDF Energy', base: null },
   ];
 
-  /** The suppliers Helios offers, and whether each publishes an open feed. */
+  /** The EDF tariffs Helios can read, and the page each is published on. */
+  const EDF_TARIFFS = [
+    { code: 'EDF-STANDARD-VARIABLE', name: 'Standard Variable', slug: 'standard-variable' },
+    { code: 'EDF-GOELECTRIC', name: 'GoElectric (off-peak 23:00–06:00)', slug: 'goelectric' },
+    { code: 'EDF-SIMPLY-FIXED', name: 'Simply Fixed', slug: 'simply-fixed' },
+    { code: 'EDF-SIMPLY-TRACKER', name: 'Simply Tracker', slug: 'simply-tracker' },
+  ];
+  const EDF_LISTING = 'https://selectra.co.uk/energy/providers/edf-energy/tariffs';
+  /** The supply areas as EDF names them, against the region letters. */
+  const EDF_AREAS = {
+    eastern: 'A',
+    eastmidlands: 'B',
+    london: 'C',
+    merseysideandnorthwales: 'D',
+    westmidlands: 'E',
+    northeast: 'F',
+    northeastengland: 'F',
+    northwest: 'G',
+    northwestengland: 'G',
+    southern: 'H',
+    southernengland: 'H',
+    southeast: 'J',
+    southeastengland: 'J',
+    southwest: 'K',
+    southwestengland: 'K',
+    northernscotland: 'L',
+    northscotland: 'L',
+    southernscotland: 'M',
+    southscotland: 'M',
+    southwales: 'N',
+    yorkshire: 'P',
+  };
+
+  /** The suppliers Helios offers, and whether each can be read. */
   function suppliers() {
     return {
       ok: true,
-      suppliers: SUPPLIERS.map(({ id, name, base }) => ({ id, name, open: Boolean(base) })),
+      suppliers: SUPPLIERS.map(({ id, name }) => ({ id, name, open: true })),
+    };
+  }
+
+  /** Strip a fragment of HTML down to its text. */
+  function plainText(html) {
+    return String(html)
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&#163;/g, '£')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  /** The tables of a page as rows of cell text: no dependency, one pass. */
+  function tablesOf(html) {
+    const tables = [];
+    const tableRe = /<table[^>]*>([\s\S]*?)<\/table>/gi;
+    let table;
+    while ((table = tableRe.exec(String(html)))) {
+      const rows = [];
+      const rowRe = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
+      let row;
+      while ((row = rowRe.exec(table[1]))) {
+        const cells = [];
+        const cellRe = /<(?:th|td)[^>]*>([\s\S]*?)<\/(?:th|td)>/gi;
+        let cell;
+        while ((cell = cellRe.exec(row[1]))) cells.push(plainText(cell[1]));
+        if (cells.length) rows.push(cells);
+      }
+      if (rows.length) tables.push(rows);
+    }
+    return tables;
+  }
+
+  const priceOf = (cell) => {
+    const found = String(cell || '').match(/(\d+(?:\.\d+)?)\s*p/i);
+    return found ? Number(found[1]) : null;
+  };
+
+  /** EDF's published table for one tariff and supply area. */
+  async function edfRates(tariff, region) {
+    const page = `${EDF_LISTING}/${tariff.slug}`;
+    const reply = await http.request(page, {
+      headers: { accept: 'text/html', 'user-agent': 'HeliosCommandCentre/1.0' },
+      timeoutMs: REQUEST_TIMEOUT_MS,
+    });
+    if (!reply || !reply.ok) {
+      throw new Error(`EDF's published prices could not be read (${(reply && (reply.error || reply.status)) || 'no reply'}).`);
+    }
+    const table = tablesOf(reply.body || '').find((rows) =>
+      rows.some((cells) => cells.some((cell) => /p\/kwh/i.test(cell)))
+    );
+    if (!table) throw new Error(`EDF's published page for ${tariff.name} carried no rate table.`);
+    const headers = table[0].map((cell) => cell.toLowerCase());
+    const column = (needle) => headers.findIndex((cell) => cell.includes(needle));
+    const unit = column('unit rate');
+    const peak = column('peak rate');
+    const offPeak = column('off-peak rate');
+    const standing = column('standing charge');
+    if (unit === -1 && (peak === -1 || offPeak === -1)) {
+      throw new Error(`EDF's published page for ${tariff.name} had no rate Helios could read.`);
+    }
+    const row = table
+      .slice(1)
+      .find((cells) => EDF_AREAS[String(cells[0] || '').toLowerCase().replace(/[^a-z]/g, '')] === region);
+    if (!row) throw new Error(`EDF's published table has no row for region ${region}.`);
+    const slots =
+      unit !== -1
+        ? [{ from: '', to: '', pencePerKwh: priceOf(row[unit]) }]
+        : [
+            { from: '23:00', to: '06:00', pencePerKwh: priceOf(row[offPeak]) },
+            { from: '06:00', to: '23:00', pencePerKwh: priceOf(row[peak]) },
+          ];
+    if (slots.some((slot) => slot.pencePerKwh === null || slot.pencePerKwh < 0)) {
+      throw new Error(`EDF's published row for region ${region} had no price Helios could read.`);
+    }
+    return {
+      ok: true,
+      supplier: 'EDF Energy',
+      region,
+      code: tariff.code,
+      source: page,
+      slots,
+      standingPencePerDay: standing === -1 ? null : priceOf(row[standing]),
     };
   }
   /** Octopus region letters, as the supplier publishes them. */
@@ -1319,9 +1436,21 @@ function createGivEnergyClient(options) {
   async function supplierTariffs(values) {
     const { supplier, region } = supplierOf(values);
     if (!supplier.base) {
-      throw new Error(
-        `${supplier.name} publishes no open tariff list; type the tariff name and set the rates by hand.`
-      );
+      /* EDF's tariffs are named here and each one's rates are read from the
+         page EDF publishes them on. */
+      return {
+        ok: true,
+        supplier: { id: supplier.id, name: supplier.name },
+        region,
+        regions: SUPPLIER_REGIONS.map(([letter, name]) => ({ letter, name })),
+        tariffs: EDF_TARIFFS.map(({ code, name }) => ({
+          code,
+          name,
+          direction: 'import',
+          variable: code.includes('VARIABLE') || code.includes('TRACKER'),
+          green: false,
+        })),
+      };
     }
     const reply = await http.getJson(`${supplier.base}/products/?page_size=250`, {
       headers: { accept: 'application/json' },
@@ -1353,9 +1482,10 @@ function createGivEnergyClient(options) {
   async function supplierRates(values) {
     const { supplier, region } = supplierOf(values);
     if (!supplier.base) {
-      throw new Error(
-        `${supplier.name} publishes no open rate feed; set the rates in the slots, they are saved with the tariff.`
-      );
+      const asked = String((values && values.code) || '').trim().toUpperCase();
+      const tariff = EDF_TARIFFS.find((entry) => entry.code === asked || entry.slug === asked.toLowerCase());
+      if (!tariff) throw new Error('Pick one of EDF’s tariffs first.');
+      return edfRates(tariff, region);
     }
     const code = String((values && values.code) || '').trim().toUpperCase();
     if (!/^[A-Z0-9-]+$/.test(code)) throw new Error('Pick one of the supplier’s tariffs first.');
