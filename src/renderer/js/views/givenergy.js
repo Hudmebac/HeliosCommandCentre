@@ -55,7 +55,7 @@ export function render(host, app) {
   let localControlError = '';
   let localChargeDraft = { start: '', end: '', enabled: false, targetSoc: '' };
   let publishInfo = null;
-  const blankSlot = () => ({ from: '', to: '', pencePerKwh: '', kwh: '' });
+  const blankSlot = () => ({ name: '', from: '', to: '', pencePerKwh: '', kwh: '' });
   const tariffDefaults = () => ({
     standingPencePerDay: '',
     from: '',
@@ -781,6 +781,43 @@ export function render(host, app) {
     draw();
   }
 
+  /** The quick period selectors: weeks run from Sunday, as the label says. */
+  function choosePeriod(id) {
+    const day = 24 * 60 * 60 * 1000;
+    const iso = (date) => date.toISOString().slice(0, 10);
+    if (id === 'custom') {
+      tariff.from = '';
+      tariff.to = '';
+      draw();
+      return;
+    }
+    const now = new Date();
+    let from = now;
+    let to = now;
+    if (id === 'yesterday') {
+      from = new Date(now.getTime() - day);
+      to = from;
+    } else if (id === 'week' || id === 'last-week') {
+      const sunday = now.getTime() - now.getUTCDay() * day;
+      from = new Date(sunday - (id === 'last-week' ? 7 * day : 0));
+      to = id === 'last-week' ? new Date(from.getTime() + 6 * day) : now;
+    }
+    tariff.from = iso(from);
+    tariff.to = iso(to);
+    draw();
+  }
+
+  function periodHint() {
+    const day = 24 * 60 * 60 * 1000;
+    const from = tariff.from ? new Date(`${tariff.from}T00:00:00Z`) : null;
+    const to = tariff.to ? new Date(`${tariff.to}T00:00:00Z`) : null;
+    const valid = from && to && Number.isFinite(from.getTime()) && Number.isFinite(to.getTime());
+    if (!valid) return 'pick a range';
+    if (to < from) return 'the period ends before it starts';
+    const days = Math.round((to - from) / day) + 1;
+    return `${days} day${days === 1 ? '' : 's'}`;
+  }
+
   async function calculateTariff() {
     try {
       tariffResult = await api.givenergy.tariff(tariff);
@@ -841,6 +878,13 @@ export function render(host, app) {
       readings; nothing here sends a request until the flows button is used. */
   function tariffPanel() {
     const today = (latest && latest.today) || {};
+    const presets = [
+      ['today', 'Today'],
+      ['yesterday', 'Yesterday'],
+      ['week', 'This week'],
+      ['last-week', 'Last week'],
+      ['custom', 'Custom'],
+    ];
     const row = (label, value) =>
       h('div', { class: 'kv' }, h('span', null, label), h('span', { class: 'mono' }, value));
     const stat = (label, value, note) =>
@@ -873,62 +917,143 @@ export function render(host, app) {
           attrs || {}
         )
       );
+    const SLOT_COLUMNS =
+      'minmax(0, 1.4fr) minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 1fr) minmax(0, 0.9fr) 34px';
     const slotRow = (kind, index, slot) =>
       h(
         'div',
         {
           class: 'widget-actions',
-          style: {
-            display: 'grid',
-            'grid-template-columns': 'repeat(4, minmax(0, 1fr)) 34px',
-            gap: '8px',
-            'align-items': 'end',
-          },
+          style: { display: 'grid', 'grid-template-columns': SLOT_COLUMNS, gap: '8px', 'align-items': 'end' },
         },
-        input(slot, kind, index, 'from', { type: 'time', title: 'From' }),
-        input(slot, kind, index, 'to', { type: 'time', title: 'To' }),
-        input(slot, kind, index, 'pencePerKwh', { type: 'number', min: 0, step: 0.01, title: 'Pence per kWh' }),
+        input(slot, kind, index, 'name', {
+          type: 'text',
+          placeholder: 'Off-peak',
+          title: 'Name this slot (optional)',
+        }),
+        input(slot, kind, index, 'from', { type: 'time', title: 'Time from' }),
+        input(slot, kind, index, 'to', { type: 'time', title: 'Time to' }),
+        input(slot, kind, index, 'pencePerKwh', { type: 'number', min: 0, step: 0.01, title: 'Price per kWh' }),
         input(slot, kind, index, 'kwh', { type: 'number', min: 0, step: 0.01, title: 'Usage in this slot, kWh' }),
         h('button', { class: 'ghost', title: 'Remove this slot', onclick: () => removeSlot(kind, index) }, '✕')
       );
     /* A fresh node per direction: the same node cannot sit in two places. */
     const columnHead = () =>
       h(
-      'div',
-      {
-        class: 'mono hint',
-        style: {
-          display: 'grid',
-          'grid-template-columns': 'repeat(4, minmax(0, 1fr)) 34px',
-          gap: '8px',
-        },
-      },
-      h('span', null, 'FROM'),
-      h('span', null, 'TO'),
-      h('span', null, 'P/KWH'),
-      h('span', null, 'KWH'),
-      h('span', null, '')
-    );
+        'div',
+        { class: 'mono hint', style: { display: 'grid', 'grid-template-columns': SLOT_COLUMNS, gap: '8px' } },
+        h('span', null, 'NAME'),
+        h('span', null, 'TIME FROM'),
+        h('span', null, 'TIME TO'),
+        h('span', null, 'P/KWH'),
+        h('span', null, 'KWH'),
+        h('span', null, '')
+      );
     const slots = (kind, label) => [
       h(
         'div',
         { class: 'widget-actions', style: { 'justify-content': 'space-between', 'align-items': 'center' } },
         h('h3', null, label),
-        h(
-          'span',
-          { class: 'badge' },
-          `${tariff[kind].length} slot${tariff[kind].length === 1 ? '' : 's'}`
-        )
+        h('span', { class: 'badge' }, `${tariff[kind].length} slot${tariff[kind].length === 1 ? '' : 's'}`)
+      ),
+      h(
+        'div',
+        { class: 'hint' },
+        'Each slot has a name, the times it covers, its price per kWh and the usage in it. Empty times mean all day.'
       ),
       columnHead(),
       ...tariff[kind].map((slot, index) => slotRow(kind, index, slot)),
       h(
         'div',
         { class: 'widget-actions' },
-        h('button', { class: 'ghost', onclick: () => addSlot(kind) }, `Add ${kind} slot`),
-        h('span', { class: 'hint' }, 'Empty times mean all day.')
+        h('button', { class: 'ghost', onclick: () => addSlot(kind) }, `Add ${kind} slot`)
       ),
     ];
+    /* Cheap slots lean green and expensive ones lean amber-red: the bar,
+       the swatch in the table and the tooltip share the colour. */
+    const colourOf = (lines) => {
+      const rates = lines.map((line) => line.rate);
+      const low = Math.min(...rates);
+      const high = Math.max(...rates);
+      return (line) => {
+        const ratio = high > low ? (line.rate - low) / (high - low) : 0;
+        return `hsl(${Math.round(158 - ratio * 146)} 52% 56%)`;
+      };
+    };
+    /** Usage at each rate as a bar and a table: the report the user reads. */
+    const report = (title, lines, empty) => {
+      const colour = colourOf(lines);
+      return h(
+        'div',
+        { class: 'panel' },
+        h(
+          'div',
+          { class: 'panel-head' },
+          h('h2', null, title),
+          h('span', { class: 'hint' }, `${lines.length} rate${lines.length === 1 ? '' : 's'}`)
+        ),
+        h(
+          'div',
+          { class: 'panel-body stack' },
+          lines.length
+            ? [
+                h(
+                  'div',
+                  { class: 'tariff-bar' },
+                  ...lines.map((line) =>
+                    h('span', {
+                      title: `${line.label} · ${line.rate}p/kWh · ${line.kwh} kWh · £${(line.pence / 100).toFixed(2)}`,
+                      style: {
+                        width: `${Math.max(line.share, line.kwh > 0 ? 2 : 0)}%`,
+                        background: colour(line),
+                      },
+                    })
+                  )
+                ),
+                h(
+                  'table',
+                  { class: 'table' },
+                  h(
+                    'thead',
+                    null,
+                    h(
+                      'tr',
+                      null,
+                      h('th', null, 'Slot'),
+                      h('th', null, 'Times'),
+                      h('th', null, 'Rate'),
+                      h('th', null, 'kWh'),
+                      h('th', null, 'Cost'),
+                      h('th', null, 'Share')
+                    )
+                  ),
+                  h(
+                    'tbody',
+                    null,
+                    ...lines.map((line) =>
+                      h(
+                        'tr',
+                        null,
+                        h(
+                          'td',
+                          null,
+                          h('span', { class: 'swatch', style: { background: colour(line) } }),
+                          line.name || h('span', { class: 'hint' }, 'unnamed')
+                        ),
+                        h('td', { class: 'mono' }, line.window),
+                        h('td', { class: 'mono' }, `${line.rate}p`),
+                        h('td', { class: 'mono' }, `${line.kwh}`),
+                        h('td', { class: 'mono' }, `£${(line.pence / 100).toFixed(2)}`),
+                        h('td', { class: 'mono' }, `${line.share}%`)
+                      )
+                    )
+                  )
+                ),
+              ]
+            : h('div', { class: 'hint' }, empty)
+        )
+      );
+    };
     const result = tariffResult;
     const todayKnown = today.gridImport !== undefined || today.gridExport !== undefined;
     return h(
@@ -954,37 +1079,79 @@ export function render(host, app) {
         ),
         ...slots('import', 'Import'),
         ...slots('export', 'Export'),
-        h('div', { class: 'mono hint' }, 'PERIOD'),
         h(
           'div',
-          {
-            class: 'widget-actions',
-            style: {
-              display: 'grid',
-              'grid-template-columns': 'repeat(3, minmax(0, 1fr))',
-              gap: '10px',
-              'align-items': 'end',
-            },
-          },
-          field(
-            'Standing charge p/day',
-            input(tariff, null, 0, 'standingPencePerDay', { type: 'number', min: 0, step: 0.01 })
+          { class: 'panel' },
+          h(
+            'div',
+            { class: 'panel-head' },
+            h('h2', null, 'Standing charge'),
+            h('span', { class: 'hint' }, 'p/day')
           ),
-          field('Period from', input(tariff, null, 0, 'from', { type: 'date' })),
-          field('Period to', input(tariff, null, 0, 'to', { type: 'date' }))
+          h(
+            'div',
+            { class: 'panel-body stack' },
+            h(
+              'div',
+              { style: { display: 'grid', 'grid-template-columns': 'minmax(0, 220px)', gap: '8px' } },
+              field(
+                'Pence per day',
+                input(tariff, null, 0, 'standingPencePerDay', { type: 'number', min: 0, step: 0.01 })
+              )
+            ),
+            h(
+              'div',
+              { class: 'hint' },
+              'Charged once for every day of the period, whatever the slots cover.'
+            )
+          )
         ),
         h(
           'div',
-          { class: 'widget-actions' },
+          { class: 'panel' },
           h(
-            'button',
-            { class: 'ghost', onclick: () => useTodayReadings() },
-            `Use today’s readings${todayKnown ? ` (${today.gridImport || 0} in, ${today.gridExport || 0} out kWh)` : ''}`
+            'div',
+            { class: 'panel-head' },
+            h('h2', null, 'Period'),
+            h('span', { class: 'hint' }, periodHint())
           ),
-          h('button', { class: 'ghost', onclick: () => useFlows() }, 'Use half-hourly flows'),
-          h('span', { class: 'hint' }, 'flows cost 1 call'),
-          h('button', { class: 'primary', onclick: () => calculateTariff() }, 'Calculate cost'),
-          h('button', { class: 'ghost', onclick: () => saveTariff() }, 'Save tariff')
+          h(
+            'div',
+            { class: 'panel-body stack' },
+            h(
+              'div',
+              { class: 'widget-actions' },
+              ...presets.map(([id, label]) => h('button', { class: 'ghost', onclick: () => choosePeriod(id) }, label)),
+              h('span', { class: 'hint' }, 'weeks start on Sunday')
+            ),
+            h(
+              'div',
+              {
+                class: 'widget-actions',
+                style: {
+                  display: 'grid',
+                  'grid-template-columns': 'repeat(2, minmax(0, 1fr))',
+                  gap: '10px',
+                  'align-items': 'end',
+                },
+              },
+              field('From', input(tariff, null, 0, 'from', { type: 'date' })),
+              field('To', input(tariff, null, 0, 'to', { type: 'date' }))
+            ),
+            h(
+              'div',
+              { class: 'widget-actions' },
+              h(
+                'button',
+                { class: 'ghost', onclick: () => useTodayReadings() },
+                `Use today’s readings${todayKnown ? ` (${today.gridImport || 0} in, ${today.gridExport || 0} out kWh)` : ''}`
+              ),
+              h('button', { class: 'ghost', onclick: () => useFlows() }, 'Use half-hourly flows'),
+              h('span', { class: 'hint' }, 'flows cost 1 call'),
+              h('button', { class: 'primary', onclick: () => calculateTariff() }, 'Calculate cost'),
+              h('button', { class: 'ghost', onclick: () => saveTariff() }, 'Save tariff')
+            )
+          )
         ),
         result
           ? h(
@@ -999,22 +1166,34 @@ export function render(host, app) {
                 stat('Standing', `£${(result.standingPence / 100).toFixed(2)}`, `${result.days} day${result.days === 1 ? '' : 's'}`),
                 stat('Effective', `${result.effectivePencePerKwh}p`, 'per kWh imported')
               ),
-              row('Period', `${result.days} day${result.days === 1 ? '' : 's'}`),
-              ...result.importLines.map((line) =>
-                row(
-                  `Import ${line.label}`,
-                  `${line.kwh} kWh × ${line.rate}p = £${(line.pence / 100).toFixed(2)}`
+              report('Import at each rate', result.importLines, 'Give the import tariff a slot and its usage.'),
+              report('Export at each rate', result.exportLines, 'No export slot: nothing is credited.'),
+              h(
+                'div',
+                { class: 'panel' },
+                h(
+                  'div',
+                  { class: 'panel-head' },
+                  h('h2', null, 'Cost'),
+                  h('span', { class: 'hint' }, 'nothing here spends a call')
+                ),
+                h(
+                  'div',
+                  { class: 'panel-body stack' },
+                  row(
+                    'Standing charge',
+                    `${result.days} × ${result.standingPencePerDay}p = £${(result.standingPence / 100).toFixed(2)}`
+                  ),
+                  row('Import', `£${(result.importPence / 100).toFixed(2)} for ${result.importedKwh} kWh`),
+                  row('Export credit', `−£${(result.exportPence / 100).toFixed(2)} for ${result.exportedKwh} kWh`),
+                  row('Total', `£${result.totalPounds.toFixed(2)}`),
+                  h(
+                    'div',
+                    { class: 'hint' },
+                    `${result.effectivePencePerKwh}p per kWh imported, standing charge included.`
+                  )
                 )
-              ),
-              ...result.exportLines.map((line) =>
-                row(
-                  `Export ${line.label}`,
-                  `${line.kwh} kWh × ${line.rate}p = −£${(line.pence / 100).toFixed(2)}`
-                )
-              ),
-              row('Standing charge', `£${(result.standingPence / 100).toFixed(2)}`),
-              row('Total', `£${result.totalPounds.toFixed(2)}`),
-              row('Effective rate', `${result.effectivePencePerKwh}p/kWh imported`)
+              )
             )
           : h('div', { class: 'hint' }, 'Fill the slots and the period, then Calculate cost.')
       )

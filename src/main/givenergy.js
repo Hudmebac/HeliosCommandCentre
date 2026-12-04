@@ -1103,7 +1103,12 @@ function createGivEnergyClient(options) {
       }
       if (window.all) allDay += 1;
       const blank = slot.kwh === undefined || slot.kwh === null || String(slot.kwh).trim() === '';
+      const name = slot.name === undefined || slot.name === null ? '' : String(slot.name).trim();
+      if (name.length > 40) {
+        throw new Error(`${label} slot ${index + 1} name takes at most 40 characters.`);
+      }
       return {
+        name,
         window,
         rate: requireRange(slot.pencePerKwh, 0, 1000, `${label} slot ${index + 1} rate (p/kWh)`),
         kwh: blank ? 0 : requireRange(slot.kwh, 0, 1000000, `${label} slot ${index + 1} usage (kWh)`),
@@ -1140,12 +1145,15 @@ function createGivEnergyClient(options) {
     if (to < from) throw new Error('The period ends before it starts.');
     const days = Math.round((to - from) / DAY_MS) + 1;
     const round = (value) => Math.round(value * 100) / 100;
-    const lines = (slots) =>
+    const lines = (slots, totalKwh) =>
       slots.map((slot) => ({
-        label: windowLabel(slot.window),
+        name: slot.name || '',
+        label: slot.name || windowLabel(slot.window),
+        window: windowLabel(slot.window),
         rate: slot.rate,
         kwh: round(slot.kwh),
         pence: round(slot.kwh * slot.rate),
+        share: totalKwh > 0 ? Math.round((slot.kwh / totalKwh) * 100) : 0,
       }));
     const importedKwh = round(imports.reduce((total, slot) => total + slot.kwh, 0));
     const exportedKwh = round(exports.reduce((total, slot) => total + slot.kwh, 0));
@@ -1164,8 +1172,11 @@ function createGivEnergyClient(options) {
       totalPence,
       totalPounds: round(totalPence / 100),
       effectivePencePerKwh: importedKwh > 0 ? round((importPence + standingPence) / importedKwh) : 0,
-      importLines: lines(imports),
-      exportLines: lines(exports),
+      from: String(input.from).trim(),
+      to: String(input.to).trim(),
+      standingPencePerDay: standing,
+      importLines: lines(imports, importedKwh),
+      exportLines: lines(exports, exportedKwh),
     };
   }
 

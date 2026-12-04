@@ -885,6 +885,40 @@ test('tariff cost: each slot prices its own usage, and a flat export slot credit
   assert.equal(http.calls.length, 0);
 });
 
+test('tariff cost: a named slot labels its line and carries a share of the usage', async () => {
+  const client = createGivEnergyClient({ secrets: secretStore('key'), http: cloud([]) });
+  const cost = await client.tariffCost({
+    standingPencePerDay: 0,
+    from: '2026-12-01',
+    to: '2026-12-01',
+    import: [
+      { name: '  Off-peak  ', from: '23:00', to: '06:00', pencePerKwh: 9, kwh: 30 },
+      { name: 'Peak', from: '06:00', to: '23:00', pencePerKwh: 25, kwh: 10 },
+    ],
+    export: [{ name: 'SEG', pencePerKwh: 15, kwh: 4 }],
+  });
+  assert.deepEqual(cost.importLines.map((line) => line.name), ['Off-peak', 'Peak']);
+  assert.deepEqual(cost.importLines.map((line) => line.label), ['Off-peak', 'Peak']);
+  assert.deepEqual(cost.importLines.map((line) => line.share), [75, 25]);
+  assert.deepEqual(cost.importLines.map((line) => line.window), ['23:00 → 06:00', '06:00 → 23:00']);
+  assert.equal(cost.exportLines[0].name, 'SEG');
+  assert.equal(cost.exportLines[0].share, 100);
+  assert.equal(cost.standingPencePerDay, 0);
+});
+
+test('tariff cost: a slot name longer than 40 characters is refused', async () => {
+  const client = createGivEnergyClient({ secrets: secretStore('key'), http: cloud([]) });
+  await assert.rejects(
+    () =>
+      client.tariffCost({
+        from: '2026-12-01',
+        to: '2026-12-01',
+        import: [{ name: 'x'.repeat(41), pencePerKwh: 25 }],
+      }),
+    /at most 40 characters/
+  );
+});
+
 test('tariff cost: slots with no usage are just the standing charge', async () => {
   const client = createGivEnergyClient({ secrets: secretStore('key'), http: cloud([]) });
   const cost = await client.tariffCost({
