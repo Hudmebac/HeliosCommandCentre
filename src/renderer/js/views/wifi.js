@@ -6,7 +6,7 @@ import { h, timeAgo, formatNumber } from '../util.js';
 import { App } from '../state.js';
 import { api } from '../api.js';
 import { toast, field, textInput } from '../ui.js';
-import { sparkline } from '../widgets.js';
+import { timeChart } from '../charts.js';
 
 const REFRESH_MS = 30000;
 
@@ -111,14 +111,38 @@ export function render(host) {
     const latest = history.latest;
     const previous = history.previous;
     const averages = history.averages || {};
-    const series = (history.series || []).filter((row) => row.t4 !== null && row.t4 !== undefined);
+    const runs = (history.series || []).filter((row) => row && row.at);
     const bestT4 = history.best && history.best.t4;
+    const bestT4Value = bestT4 ? bestT4.value : null;
 
-    const chartHost = h(
-      'div',
-      { style: { flex: '1', 'min-height': '70px', display: 'flex' } },
-      sparkline(series.map((row) => ({ v: row.t4 })), { id: 'wifi-trend' })
-    );
+    const throughputChart = timeChart(runs, {
+      series: [
+        { key: 't8', label: '8 streams', color: '#e8b35b' },
+        { key: 't4', label: '4 streams', color: '#4f9cff' },
+        { key: 't1', label: '1 stream', color: '#7f8ea3' },
+      ],
+      unit: 'Mbps',
+      label: 'Throughput per run',
+    });
+    const latencyChart = timeChart(runs, {
+      series: [
+        { key: 'pingNetMs', label: 'Internet', color: '#e8b35b' },
+        { key: 'pingHubMs', label: 'Hub', color: '#4f9cff' },
+      ],
+      unit: 'ms',
+      label: 'Latency per run',
+    });
+    const phyChart = timeChart(runs, {
+      series: [{ key: 'phyMbps', label: 'PHY rate', color: '#4f9cff' }],
+      unit: 'Mbps',
+      label: 'PHY rate per run',
+    });
+    const signalChart = timeChart(runs, {
+      series: [{ key: 'signal', label: 'Signal', color: '#7fd8a5', scale: 100 }],
+      unit: '%',
+      label: 'Signal per run',
+    });
+    const newestAt = runs.length ? runs[runs.length - 1].at : '';
 
     const stats = h(
       'div',
@@ -179,7 +203,23 @@ export function render(host) {
           h('td', { class: 'mono' }, row.phyMbps === null ? '—' : formatNumber(row.phyMbps, 0)),
           h('td', { class: 'mono' }, row.rssiDbm === null ? '—' : `${row.rssiDbm} dBm`),
           h('td', { class: 'mono' }, figure(row.t1, 1)),
-          h('td', { class: 'mono' }, figure(row.t4, 1)),
+          h(
+            'td',
+            {
+              class: 'mono',
+              title:
+                row.t4 === null || !bestT4Value
+                  ? 'no 4-stream figure'
+                  : `${figure(row.t4, 1)} Mbps · ${Math.round((row.t4 / bestT4Value) * 100)}% of the best run`,
+            },
+            figure(row.t4, 1),
+            row.t4 !== null && bestT4Value
+              ? h('div', {
+                  class: 'wifi-bar',
+                  style: { width: `${Math.max(2, Math.min(100, Math.round((row.t4 / bestT4Value) * 100)))}%` },
+                })
+              : null
+          ),
           h('td', { class: 'mono' }, figure(row.t8, 1)),
           h('td', { class: 'mono' }, row.pingHubMs === null ? '—' : formatNumber(row.pingHubMs, 0)),
           h('td', { class: 'mono' }, row.pingNetMs === null ? '—' : formatNumber(row.pingNetMs, 0))
@@ -194,10 +234,67 @@ export function render(host) {
         h(
           'div',
           { class: 'panel-head' },
-          h('h2', null, 'Throughput trend'),
-          h('span', { class: 'hint' }, '4 streams · one point per run')
+          h('h2', null, 'Throughput per run'),
+          h(
+            'span',
+            { class: 'hint' },
+            `1, 4 and 8 streams · last ${runs.length} run${runs.length === 1 ? '' : 's'} · dated on the axis`
+          )
         ),
-        h('div', { class: 'panel-body stack' }, chartHost, h('div', { class: 'hint' }, trendNote))
+        h(
+          'div',
+          { class: 'panel-body stack' },
+          throughputChart,
+          h(
+            'div',
+            { class: 'hint' },
+            `${trendNote}${
+              newestAt
+                ? ` · newest point ${new Date(newestAt).toLocaleString('en-GB', {
+                    day: '2-digit',
+                    month: 'short',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}`
+                : ''
+            }`
+          )
+        )
+      ),
+      h(
+        'div',
+        { class: 'panel' },
+        h(
+          'div',
+          { class: 'panel-head' },
+          h('h2', null, 'Latency per run'),
+          h('span', { class: 'hint' }, 'Ping to the hub and to the internet · milliseconds')
+        ),
+        h(
+          'div',
+          { class: 'panel-body stack' },
+          latencyChart,
+          h(
+            'div',
+            { class: 'hint' },
+            latest.pingHubMs === null
+              ? 'No latency recorded in the latest run.'
+              : `Latest hub ${formatNumber(latest.pingHubMs, 0)} ms · internet ${
+                  latest.pingNetMs === null ? '—' : `${formatNumber(latest.pingNetMs, 0)} ms`
+                }`
+          )
+        )
+      ),
+      h(
+        'div',
+        { class: 'panel' },
+        h(
+          'div',
+          { class: 'panel-head' },
+          h('h2', null, 'Link quality per run'),
+          h('span', { class: 'hint' }, 'PHY rate in Mbps and reported signal in %')
+        ),
+        h('div', { class: 'panel-body wifi-chart-grid' }, phyChart, signalChart)
       ),
       h(
         'div',
@@ -206,7 +303,7 @@ export function render(host) {
           'div',
           { class: 'panel-head' },
           h('h2', null, `Runs · ${history.rows.length}`),
-          h('span', { class: 'hint' }, 'Newest first, straight from the log')
+          h('span', { class: 'hint' }, 'Newest first · the bar is each 4-stream result against the best run')
         ),
         h(
           'div',

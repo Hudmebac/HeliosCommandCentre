@@ -49,6 +49,22 @@ test('read: rows are ordered, numbers parsed and a blank column stays unknown', 
   assert.equal(history.folder, folder);
 });
 
+test('read: each series point carries its time, latency and signal for the charts', () => {
+  const folder = folderWith([
+    '2026-12-04,08:10,r2,r2,"Day 2",net,5GHz,44,433,-52,0.79,210,388,455,3,12',
+    '2026-12-04,06:10,r1,r1,"Day 1",net,2.4GHz,6,144,-61,0.6,,120,,4,',
+  ]);
+  const history = createWifiLog({}).read({ dir: folder });
+  const point = history.series[history.series.length - 1];
+  assert.equal(point.at, '2026-12-04T08:10');
+  assert.equal(point.phase, 'Day 2');
+  assert.equal(point.pingHubMs, 3);
+  assert.equal(point.pingNetMs, 12);
+  assert.equal(point.phyMbps, 433);
+  assert.equal(point.signal, 0.79);
+  assert.equal(point.t4, 388);
+});
+
 test('read: a missing log is reported with its folder and never created', () => {
   const folder = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'helios-wifi-')), 'not-there');
   const history = createWifiLog({}).read({ dir: folder });

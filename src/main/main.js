@@ -464,6 +464,60 @@ async function runSmokeTest(window, container) {
       Boolean(wifiBridge && !wifiBridge.error && wifiBridge.reported && wifiBridge.folder),
       JSON.stringify(wifiBridge).slice(0, 240)
     );
+    /* A throwaway log with two days of runs: the Wi-Fi page must draw labelled
+       charts (dates and times on the axis), not just a bare sparkline. */
+    const wifiCharts = await (async () => {
+      const fsx = require('node:fs');
+      const osx = require('node:os');
+      const dir = fsx.mkdtempSync(path.join(osx.tmpdir(), 'helios-wifi-'));
+      fsx.writeFileSync(
+        path.join(dir, 'wifi-history.csv'),
+        [
+          'date,time,run,snapshot,phase,ssid,band,channel,phy_mbps,rssi_dbm,signal,t1,t4,t8,ping_hub_ms,ping_net_ms',
+          '2026-12-03,19:31:00,1,,Day 1,SKY123,5 GHz,44,866,-52,0.86,120,388,610,4,11',
+          '2026-12-04,08:10:00,2,,Day 2,SKY123,5 GHz,44,780,-58,0.72,90,240,455,6,15',
+          '2026-12-04,21:05:00,3,,Day 2 eve,SKY123,5 GHz,44,810,-50,0.81,110,310,530,5,13',
+        ].join('\n'),
+        'utf8'
+      );
+      const probe = await window.webContents.executeJavaScript(`(async () => {
+        await window.helios.ui.update({ wifiDir: ${JSON.stringify(dir)} });
+        document.querySelector('[data-nav="wifi"]').click();
+        await new Promise((resolve) => setTimeout(resolve, 1100));
+        const view = document.getElementById('view');
+        const dates = [...view.querySelectorAll('.chart-time .chart-axis-label')].map((node) => node.textContent.trim());
+        const times = [...view.querySelectorAll('.chart-time .chart-axis-strong')].map((node) => node.textContent.trim());
+        const result = {
+          charts: view.querySelectorAll('svg.chart-time').length,
+          dated: dates.some((text) => /\\d{2}\\s+[A-Za-z]{3}/.test(text)),
+          timed: times.some((text) => /^\\d{2}:\\d{2}$/.test(text)),
+          legend: view.querySelectorAll('.chart-legend-item').length,
+          bars: view.querySelectorAll('.wifi-bar').length,
+          datedHint: [...view.querySelectorAll('.panel-head .hint')].some((node) => /dated on the axis/.test(node.textContent)),
+          errors: (window.__heliosErrors || []).slice(-2),
+        };
+        await window.helios.ui.update({ wifiDir: '' });
+        document.querySelector('[data-nav="dashboard"]').click();
+        return result;
+      })()`);
+      fsx.rmSync(dir, { recursive: true, force: true });
+      return probe;
+    })();
+    add(
+      'Wi-Fi charts carry dates and times on the axis',
+      Boolean(
+        wifiCharts &&
+          !wifiCharts.error &&
+          wifiCharts.charts >= 4 &&
+          wifiCharts.dated &&
+          wifiCharts.timed &&
+          wifiCharts.legend >= 4 &&
+          wifiCharts.bars > 0 &&
+          wifiCharts.datedHint &&
+          !wifiCharts.errors.length
+      ),
+      JSON.stringify(wifiCharts).slice(0, 320)
+    );
     const snapshotBridge = await window.webContents.executeJavaScript(
       "typeof (window.helios && window.helios.devices && window.helios.devices.snapshot) === 'function'"
     );
