@@ -943,7 +943,7 @@ export function render(host, app) {
         },
         input(slot, kind, index, 'name', {
           type: 'text',
-          placeholder: 'Off-peak',
+          placeholder: kind === 'import' ? 'Off-peak' : 'Export',
           title: 'Name this slot (optional)',
         }),
         input(slot, kind, index, 'from', { type: 'time', title: 'Time from' }),
