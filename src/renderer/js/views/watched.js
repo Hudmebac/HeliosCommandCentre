@@ -90,12 +90,13 @@ export function render(host) {
     readButton.disabled = true;
     status.textContent = 'Reading the YouTube export…';
     try {
-      const [report, timeline] = await Promise.all([
+      const [report, timeline, health] = await Promise.all([
         api.watched.history(folder.value.trim() || undefined),
         api.tv.timeline().catch(() => null),
+        api.watched.health().catch(() => null),
       ]);
       if (stopped || ticket !== pending) return;
-      draw(report, timeline);
+      draw(report, timeline, health);
       status.textContent = report.ok
         ? `${formatNumber(report.count, 0)} videos from ${report.file.split(/[\\/]/).pop()}${report.updatedAt ? ` · exported ${timeAgo(report.updatedAt)}` : ''}`
         : report.error;
@@ -119,7 +120,7 @@ export function render(host) {
     }
   }
 
-  function draw(report, timeline) {
+  function draw(report, timeline, healthReport) {
     const spans = (timeline && timeline.spans) || [];
     if (!report || !report.ok || !report.count) {
       bodyHost.replaceChildren(
@@ -206,7 +207,28 @@ export function render(host) {
       );
     });
 
+    const health = healthReport && healthReport.headline ? healthReport : null;
+    const healthBadge = health && health.level === 'ok' ? 'online' : health && health.level === 'warn' ? 'unknown' : 'offline';
+    const banner = health
+      ? h(
+          'div',
+          { class: `panel watched-health ${health.level || 'unknown'}` },
+          h(
+            'div',
+            { class: 'panel-body stack', style: { gap: '4px' } },
+            h(
+              'div',
+              { class: 'watched-health-head' },
+              h('span', { class: `badge ${healthBadge}` }, health.level === 'ok' ? 'recording' : health.level === 'warn' ? 'check' : 'unknown'),
+              h('strong', null, health.headline)
+            ),
+            h('div', { class: 'hint' }, health.detail)
+          )
+        )
+      : null;
+
     bodyHost.replaceChildren(
+      ...(banner ? [banner] : []),
       h(
         'div',
         { class: 'stats' },

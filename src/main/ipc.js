@@ -13,6 +13,7 @@ const crypto = require('node:crypto');
 const { ipcMain, shell, BrowserWindow, clipboard } = require('electron');
 const windowManager = require('./window');
 const { saveScreenshot } = require('./screenshots');
+const watchHealth = require('./watchhealth');
 const schema = require('../shared/schema');
 const { findDuplicate } = require('../shared/device-address');
 const { renderDiscoveryReport } = require('./report');
@@ -1245,6 +1246,15 @@ function createIpcLayer(container) {
 
   expose('helios:tv:timeline', guard('app.read', async (payload) =>
     tvTimeline.read({ since: payload && payload.since })));
+
+  /* Sky input time against export entries: has the history stopped recording? */
+  expose('helios:youtube:health', guard('app.read', async () => {
+    const state = store.get();
+    return watchHealth.evaluate({
+      report: watchedLog.read({ dir: state.ui.watchedDir }),
+      timeline: tvTimeline.read({}),
+    });
+  }));
 
   expose('helios:data:action', guard('device.control', async (payload) => {
     const httpClient = require('./http');

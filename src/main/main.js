@@ -504,6 +504,21 @@ async function runSmokeTest(window, container) {
       Boolean(timelineBridge && !timelineBridge.error && timelineBridge.answered),
       JSON.stringify(timelineBridge).slice(0, 240)
     );
+    const healthBridge = await window.webContents.executeJavaScript(`(async () => {
+      if (!window.helios || !window.helios.watched || typeof window.helios.watched.health !== 'function') return { error: 'health bridge missing' };
+      const health = await window.helios.watched.health();
+      return {
+        answered: Boolean(health && typeof health === 'object' && typeof health.level === 'string'),
+        level: (health && health.level) || '',
+        headline: (health && health.headline) || '',
+        detail: (health && health.detail) || '',
+      };
+    })()`);
+    add(
+      'watched health answers over the bridge',
+      Boolean(healthBridge && !healthBridge.error && healthBridge.answered),
+      JSON.stringify(healthBridge).slice(0, 300)
+    );
     const watchedPage = await window.webContents.executeJavaScript(`(async () => {
       const button = document.querySelector('[data-nav="watched"]');
       if (!button) return { error: 'watched nav missing' };

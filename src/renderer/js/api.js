@@ -117,6 +117,7 @@ export const api = {
   },
   watched: {
     history: (dir) => call(bridge.watched.history(dir)),
+    health: () => call(bridge.watched.health()),
   },
   sky: {
     now: (skyHost) => call(bridge.sky.now(skyHost)),

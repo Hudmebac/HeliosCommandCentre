@@ -2391,6 +2391,22 @@ webview.alexa-signin-frame {
   display: none;
 }
 
+/* Watched: the check that the history is still being recorded. */
+.watched-health {
+  border-left: 3px solid rgba(255, 255, 255, 0.18);
+}
+.watched-health.ok {
+  border-left-color: #4fb477;
+}
+.watched-health.warn {
+  border-left-color: var(--accent);
+}
+.watched-health-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Watched: one bar per day with a watch in it. */
 .watched-days {
   display: flex;

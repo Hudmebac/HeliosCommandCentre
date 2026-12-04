@@ -122,6 +122,7 @@ contextBridge.exposeInMainWorld('helios', {
 
   watched: {
     history: (dir) => call('helios:youtube:history', { dir }),
+    health: () => call('helios:youtube:health', {}),
   },
 
   sky: {
