@@ -1149,15 +1149,29 @@ test('supplier tariffs: the supplier list is read from its open API, no key', as
   assert.ok(http.calls[0].startsWith('https://api.octopus.energy/v1/products/'));
 });
 
-test('supplier rates: the published windows become slots and the newest price wins', async () => {
+test('supplier rates: the newest published day becomes the slots, and a single rate one all-day slot', async () => {
+  const at = new Date();
+  const day = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()));
+  const clock = (date) => date.toISOString().slice(11, 16);
+  const hours = (offset) => new Date(day.getTime() + offset * 60 * 60 * 1000);
+  const windowFrom = hours(6);
+  const windowTo = hours(10);
+  const clockFrom = clock(windowFrom);
+  const clockTo = clock(windowTo);
   const http = cloud([
     {
       match: '/standard-unit-rates/',
       json: {
         results: [
-          { valid_from: '2024-06-17T04:30:00Z', valid_to: '2024-06-17T00:30:00Z', value_inc_vat: 9.5 },
-          { valid_from: '2024-06-17T00:30:00Z', valid_to: '2024-06-17T04:30:00Z', value_inc_vat: 8.95 },
-          { valid_from: '2025-01-01T00:30:00Z', valid_to: '2025-01-01T04:30:00Z', value_inc_vat: 7.5 },
+          /* Yesterday's prices and an older window are history, not today. */
+          { valid_from: hours(-18), valid_to: hours(-14), value_inc_vat: 8.95 },
+          { valid_from: hours(-30 * 24), valid_to: hours(-20 * 24), value_inc_vat: 40 },
+          { valid_from: windowFrom.toISOString(), valid_to: windowTo.toISOString(), value_inc_vat: 8.95 },
+          {
+            valid_from: windowTo.toISOString(),
+            valid_to: hours(30).toISOString(),
+            value_inc_vat: 9.5,
+          },
         ],
       },
     },
@@ -1166,14 +1180,30 @@ test('supplier rates: the published windows become slots and the newest price wi
   const found = await client.supplierRates({ supplier: 'octopus', region: 'H', code: 'go-var-24-06-17' });
   assert.equal(found.code, 'GO-VAR-24-06-17');
   assert.deepEqual(found.slots, [
-    { from: '00:30', to: '04:30', pencePerKwh: 7.5 },
-    { from: '04:30', to: '00:30', pencePerKwh: 9.5 },
+    { from: clockFrom, to: clockTo, pencePerKwh: 8.95 },
+    { from: clockTo, to: clockFrom, pencePerKwh: 9.5 },
   ]);
   assert.ok(
     http.calls[0].includes(
       '/products/GO-VAR-24-06-17/electricity-tariffs/E-1R-GO-VAR-24-06-17-H/standard-unit-rates/'
     )
   );
+});
+
+test('supplier rates: a single published window fills one all-day slot', async () => {
+  const at = new Date();
+  const day = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()));
+  const http = cloud([
+    {
+      match: '/standard-unit-rates/',
+      json: {
+        results: [{ valid_from: day.toISOString(), valid_to: null, value_inc_vat: 26.4664 }],
+      },
+    },
+  ]);
+  const client = createGivEnergyClient({ secrets: secretStore(null), http });
+  const found = await client.supplierRates({ supplier: 'octopus', region: 'H', code: 'VAR-22-11-01' });
+  assert.deepEqual(found.slots, [{ from: '', to: '', pencePerKwh: 26.47 }]);
 });
 
 test('supplier: an unknown supplier, a bad region or no tariff is refused before any call', async () => {
@@ -1188,10 +1218,13 @@ test('supplier: an unknown supplier, a bad region or no tariff is refused before
   assert.equal(http.calls.length, 0);
 });
 
-test('supplier rates: more windows than Helios prices are refused', async () => {
+test('supplier rates: more windows than Helios prices cover are refused', async () => {
+  const at = new Date();
+  const day = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()));
+  const span = (1440 / 9) * 60 * 1000;
   const rows = Array.from({ length: 9 }, (unused, index) => ({
-    valid_from: `2024-06-17T${String(index * 2).padStart(2, '0')}:00:00Z`,
-    valid_to: `2024-06-17T${String(index * 2 + 1).padStart(2, '0')}:30:00Z`,
+    valid_from: new Date(day.getTime() + index * span).toISOString(),
+    valid_to: new Date(day.getTime() + (index + 1) * span).toISOString(),
     value_inc_vat: 20 + index,
   }));
   const http = cloud([{ match: '/standard-unit-rates/', json: { results: rows } }]);

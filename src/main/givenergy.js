@@ -1332,7 +1332,7 @@ function createGivEnergyClient(options) {
     };
   }
 
-  /** The tariff's published windows and prices, newest price per window. */
+  /** The tariff's published windows and prices: the newest day stands. */
   async function supplierRates(values) {
     const { supplier, region } = supplierOf(values);
     const code = String((values && values.code) || '').trim().toUpperCase();
@@ -1351,30 +1351,56 @@ function createGivEnergyClient(options) {
     }
     const rows = reply.json && Array.isArray(reply.json.results) ? reply.json.results : [];
     if (!rows.length) throw new Error(`The supplier published no rates for ${code} in region ${region}.`);
-    /* valid_from and valid_to name the window within a day; the newest
-       valid_from for a window is the price that stands today. */
+    /* The supplier keeps every past period in the same list, so the day with
+       the newest valid_from is the tariff as it stands: each of its rows
+       names one window within a day and the price for it. */
+    const stampOf = (row) => String((row && row.valid_from) || '');
+    const dated = rows.filter(
+      (row) => /^\d{4}-\d{2}-\d{2}T/.test(stampOf(row)) && finite(row && row.value_inc_vat) !== null
+    );
+    if (!dated.length) throw new Error(`The supplier published no window Helios could read for ${code}.`);
+    const dayOf = (row) => stampOf(row).slice(0, 10);
+    const latest = dated.reduce((newest, row) => (dayOf(row) > newest ? dayOf(row) : newest), '');
     const newest = new Map();
-    for (const row of rows) {
-      const from = clockMinutes(String((row && row.valid_from) || '').slice(11, 16));
+    for (const row of dated) {
+      if (dayOf(row) !== latest) continue;
+      const from = clockMinutes(stampOf(row).slice(11, 16));
       const to = row && row.valid_to ? clockMinutes(String(row.valid_to).slice(11, 16)) : null;
       const price = finite(row && row.value_inc_vat);
       if (from === null || price === null || price < 0) continue;
       const key = `${from}|${to}`;
-      const valid = String((row && row.valid_from) || '');
       const known = newest.get(key);
-      if (!known || valid > known.valid) {
+      if (!known || stampOf(row) > known.valid) {
         newest.set(key, {
-          valid,
+          valid: stampOf(row),
           from: formatClock(from),
           to: to === null ? '' : formatClock(to),
           pencePerKwh: Math.round(price * 100) / 100,
         });
       }
     }
-    const slots = Array.from(newest.values())
-      .sort((one, two) => (one.from < two.from ? -1 : one.from > two.from ? 1 : 0))
-      .map(({ from, to, pencePerKwh }) => ({ from, to, pencePerKwh }));
-    if (!slots.length) throw new Error(`The supplier published no window Helios could read for ${code}.`);
+    const windows = Array.from(newest.values()).sort((one, two) =>
+      one.from < two.from ? -1 : one.from > two.from ? 1 : 0
+    );
+    if (!windows.length) throw new Error(`The supplier published no window Helios could read for ${code}.`);
+    /* The windows fill the tariff only when together they cover the whole
+       day; otherwise it is one rate, so it becomes one all-day slot at the
+       newest published price. */
+    const covered = windows.reduce((total, window) => {
+      const span = slotWindow(window);
+      return total + (span ? (span.all ? 1440 : span.minutes) : 0);
+    }, 0);
+    const priced = windows.reduce((best, window) => (window.valid > best.valid ? window : best), windows[0]);
+    /* A window that is the whole day is written as empty times, the shape
+       the editor and today's readings treat as all day. */
+    const cleaned = (window) => {
+      const span = slotWindow(window);
+      return span && span.all ? { from: '', to: '' } : { from: window.from, to: window.to };
+    };
+    const slots =
+      covered === 1440
+        ? windows.map((window) => Object.assign(cleaned(window), { pencePerKwh: window.pencePerKwh }))
+        : [{ from: '', to: '', pencePerKwh: priced.pencePerKwh }];
     if (slots.length > MAX_TARIFF_SLOTS) {
       throw new Error(
         `${code} prices ${slots.length} windows a day; Helios prices at most ${MAX_TARIFF_SLOTS}. Enter the rates by hand.`
