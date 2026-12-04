@@ -27,8 +27,13 @@ const STREAM_PORTS = new Set([554, 8554, 5000, 5001, 8899]);
 // Used when the caller supplies no port list (CLI scans, first run).
 const DEFAULT_PORTS = [
   22, 53, 80, 443, 554, 3000, 3001, 4070, 5000, 5001, 5555, 6668, 7000, 8008,
-  8009, 8080, 8123, 8443, 8888, 8899, 9000, 9006, 9999, 1883, 32400, 4747, 49152, 49160,
+  8009, 8080, 8091, 8123, 8443, 8888, 8899, 9000, 9006, 9999, 1883, 32400, 4747, 49152, 49160,
 ];
+
+/* Sky Stream pucks and Sky Glass answer only on their RICS port: no Sky Q REST
+   (9006) and no remote socket, so without 8091 a whole room's equipment is
+   invisible to a scan. Always tried, even when the owner set a smaller list. */
+const ALWAYS_PORTS = [8091];
 
 function isIpv4(value) {
   const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(value || '').trim());
@@ -210,6 +215,7 @@ function classify(host) {
   if (openPorts.has(6668)) addScore(scores, 'light', 'tuya', 40, 'port 6668 (Tuya LAN control)');
   if (openPorts.has(9006)) addScore(scores, 'sky', 'sky', 60, 'port 9006 (Sky Q REST interface)');
   if (openPorts.has(49160)) addScore(scores, 'sky', 'sky', 55, 'port 49160 (Sky remote control)');
+  if (openPorts.has(8091)) addScore(scores, 'sky', 'sky', 58, 'port 8091 (Sky Stream/Glass RICS)');
   if (openPorts.has(3000) || openPorts.has(3001)) addScore(scores, 'tv_lg', 'lgwebos', 40, 'webOS second-screen port');
   if (openPorts.has(5555)) addScore(scores, 'androidtv', 'androidtv', 30, 'port 5555 (ADB over TCP)');
   if (openPorts.has(5001)) addScore(scores, 'nas', 'nas', 22, 'port 5001 (NAS admin)');
@@ -408,7 +414,7 @@ async function discover(options) {
   if (!subnet) warnings.push('No local IPv4 network detected; discovery is limited to multicast replies.');
   const timeoutSec = Math.min(30, Math.max(2, Number(opts.timeoutSec) || 6));
   const parsedPorts = parsePortList(opts.ports);
-  const ports = parsedPorts.length ? parsedPorts : DEFAULT_PORTS;
+  const ports = [...new Set([...(parsedPorts.length ? parsedPorts : DEFAULT_PORTS), ...ALWAYS_PORTS])];
   const hostLimit = Math.min(512, Math.max(16, Number(opts.hostLimit) || 254));
   const targets = subnet ? netprobe.expandCidr(subnet, hostLimit) : [];
   // A fixed host list skips the subnet sweep entirely: useful for re-checking
@@ -541,5 +547,5 @@ function guessGateway(address, netmask) {
 module.exports = {
   discover, classify, ssdpSearch, httpFingerprint, extractTitle, parsePortList,
   parseHostList, parseDescription, fetchDescription,
-  guessGateway, isIpv4, WEB_PORTS, DEFAULT_PORTS,
+  guessGateway, isIpv4, WEB_PORTS, DEFAULT_PORTS, ALWAYS_PORTS,
 };

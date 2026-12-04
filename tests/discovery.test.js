@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { classify, parsePortList, guessGateway, parseDescription, parseHostList, fetchDescription } = require('../src/main/discovery');
+const { classify, parsePortList, ALWAYS_PORTS, guessGateway, parseDescription, parseHostList, fetchDescription } = require('../src/main/discovery');
 const { vendorFor } = require('../src/shared/oui');
 const netprobe = require('../src/main/netprobe');
 
@@ -68,6 +68,13 @@ test('Sky is reported as monitoring only', () => {
   assert.equal(sky.plugin, 'sky');
 });
 
+test('Sky Stream and Sky Glass are recognised from their RICS port alone', () => {
+  const puck = classify({ ports: [{ port: 8091, open: true }], mdns: [], ssdp: [] });
+  assert.equal(puck.type, 'sky');
+  assert.equal(puck.plugin, 'sky');
+  assert.ok(ALWAYS_PORTS.includes(8091), 'a configured port list can never hide the RICS service');
+});
+
 test('port list parsing drops junk and out-of-range values', () => {
   assert.deepEqual(parsePortList('80, 443,abc,0,70000, 22'), [80, 443, 22]);
   assert.deepEqual(parsePortList(''), []);
@@ -111,6 +118,8 @@ test('targeted host lists accept ranges and reject junk', () => {
 test('MAC OUI lookup returns a vendor only for known prefixes', () => {
   assert.equal(vendorFor('0C:47:C9:11:22:33'), 'Amazon');
   assert.equal(vendorFor('00-11-32-aa-bb-cc'), 'Synology');
+  assert.equal(vendorFor('d4:52:ee:7f:10:87'), 'Sky UK');
+  assert.equal(vendorFor('c8-96-5a-90-26-40'), 'Sky UK');
   assert.equal(vendorFor('44:19:b6:00:00:01'), 'Hikvision');
   assert.equal(vendorFor('02:00:00:00:00:01'), '');
   assert.equal(vendorFor(''), '');
