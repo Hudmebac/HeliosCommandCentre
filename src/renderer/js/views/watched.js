@@ -1,14 +1,16 @@
 /* Watched: what the YouTube account has actually played.
    Google Takeout exports the watch history as watch-history.html (or .json);
-   this page reads that export from a folder the owner picks and shows titles,
-   times and a daily count. It never writes to the export folder and never asks
-   YouTube for anything. */
+   this page reads that export from a folder the owner picks and shows the
+   whole list, day by day, with a search, a daily history and a daily count.
+   It never writes to the export folder and never asks YouTube for anything. */
 import { h, timeAgo, formatNumber } from '../util.js';
 import { App } from '../state.js';
 import { api } from '../api.js';
 import { toast, field, textInput } from '../ui.js';
+import { openWatchedFinder } from '../watchedfolders.js';
 
 const REFRESH_MS = 60000;
+const PAGE = 120;
 
 function tile(label, text, note) {
   return h(
@@ -63,18 +65,74 @@ function whenText(entry) {
   });
 }
 
+/* The local day an entry belongs to, so the list and the history agree. */
+function dayKey(iso) {
+  const date = new Date(iso);
+  if (!iso || Number.isNaN(date.getTime())) return 'unknown';
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function dayLabel(key) {
+  if (key === 'unknown') return 'No date in the export';
+  const [year, month, day] = key.split('-').map(Number);
+  const date = new Date(year, month - 1, day);
+  const text = date.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+  const today = new Date();
+  const startOf = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const offset = Math.round((startOf(today) - startOf(date)) / 86400000);
+  if (offset === 0) return `Today · ${text}`;
+  if (offset === 1) return `Yesterday · ${text}`;
+  return text;
+}
+
 export function render(host) {
   let stopped = false;
   let timer = null;
   let pending = 0;
+  let query = '';
+  let visible = PAGE;
+  let lastReport = null;
+  let spans = [];
 
   const folder = textInput((App.state.ui && App.state.ui.watchedDir) || '', {
     placeholder: 'C:\\Users\\you\\Downloads\\Takeout',
     'aria-label': 'YouTube export folder',
   });
+  const findButton = h('button', { class: 'ghost' }, 'Find folder…');
   const status = h('div', { class: 'hint' }, 'Reading the YouTube export…');
   const readButton = h('button', { class: 'primary' }, 'Read export');
   const bodyHost = h('div', { class: 'stack' });
+
+  const search = textInput('', {
+    type: 'search',
+    placeholder: 'Search titles and channels…',
+    'aria-label': 'Search the watch list',
+  });
+  const listNote = h('span', { class: 'hint' });
+  const listHost = h('div', { class: 'stack' });
+  const moreButton = h('button', { class: 'ghost small' }, 'Show more');
+  const searchPanel = h(
+    'div',
+    { class: 'panel' },
+    h(
+      'div',
+      { class: 'panel-head' },
+      h('h2', null, 'Watch list'),
+      listNote
+    ),
+    h(
+      'div',
+      { class: 'panel-body stack' },
+      h(
+        'div',
+        { class: 'watched-search' },
+        search,
+        moreButton
+      ),
+      listHost
+    )
+  );
 
   async function saveFolder() {
     const text = folder.value.trim();
@@ -120,8 +178,109 @@ export function render(host) {
     }
   }
 
+  function row(entry) {
+    const span = spanAt(spans, entry.at);
+    const where = span && !span.gap ? span.kind : 'unknown';
+    return h(
+      'tr',
+      null,
+      h('td', { class: 'mono' }, whenText(entry)),
+      h(
+        'td',
+        null,
+        entry.url
+          ? h(
+              'button',
+              {
+                class: 'watch-link',
+                title: 'Open on YouTube',
+                onclick: () => {
+                  api.openExternal(entry.url).catch((error) => toast(error.message, 'error'));
+                },
+              },
+              entry.title
+            )
+          : h('span', null, entry.title),
+        entry.removed ? h('div', { class: 'hint' }, 'no longer available') : null
+      ),
+      h('td', null, entry.channel || '—'),
+      h(
+        'td',
+        null,
+        span
+          ? h(
+              'span',
+              { class: `badge ${where === 'sky' ? 'online' : where === 'tv' ? 'unknown' : 'offline'}` },
+              where === 'sky' ? 'Sky' : where === 'tv' ? 'Fire TV' : KIND_LABEL[where] || '—'
+            )
+          : h('span', { class: 'hint' }, 'not logged')
+      )
+    );
+  }
+
+  /* Draw the whole list, newest first, grouped by day; the search and the
+     Show more button only change how much of it is shown. */
+  function drawList() {
+    const report = lastReport;
+    if (!report || !report.ok || !report.count) return;
+    const all = report.entries || [];
+    const needle = query.trim().toLowerCase();
+    const filtered = needle
+      ? all.filter(
+          (entry) =>
+            String(entry.title || '').toLowerCase().includes(needle) ||
+            String(entry.channel || '').toLowerCase().includes(needle)
+        )
+      : all;
+    const shown = filtered.slice(0, visible);
+    listNote.textContent = `${formatNumber(shown.length, 0)} of ${formatNumber(filtered.length, 0)}${
+      filtered.length === all.length ? '' : ` · ${formatNumber(all.length, 0)} in the export`
+    }`;
+    const groups = new Map();
+    for (const entry of shown) {
+      const key = dayKey(entry.at);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(entry);
+    }
+    const body = [];
+    for (const [key, entries] of groups) {
+      body.push(
+        h(
+          'tr',
+          { class: 'watched-day-row' },
+          h('th', { colspan: '4' }, `${dayLabel(key)} · ${entries.length} video${entries.length === 1 ? '' : 's'}`)
+        )
+      );
+      for (const entry of entries) body.push(row(entry));
+    }
+    listHost.replaceChildren(
+      ...(shown.length
+        ? [
+            h(
+              'table',
+              { class: 'table' },
+              h(
+                'thead',
+                null,
+                h('tr', null, h('th', null, 'When'), h('th', null, 'Video'), h('th', null, 'Channel'), h('th', null, 'Where'))
+              ),
+              h('tbody', null, ...body)
+            ),
+          ]
+        : [
+            h(
+              'div',
+              { class: 'hint' },
+              needle ? 'Nothing in the export matches that search.' : 'The export has no watch entries.'
+            ),
+          ])
+    );
+    moreButton.hidden = filtered.length <= visible;
+  }
+
   function draw(report, timeline, healthReport) {
-    const spans = (timeline && timeline.spans) || [];
+    lastReport = report;
+    spans = (timeline && timeline.spans) || [];
     if (!report || !report.ok || !report.count) {
       bodyHost.replaceChildren(
         h(
@@ -133,23 +292,27 @@ export function render(host) {
             h('div', { class: 'section-title' }, 'No watch history yet'),
             h('div', { class: 'hint' }, (report && report.error) || 'The export has no watch entries.'),
             report && report.hint ? h('div', { class: 'hint' }, report.hint) : null,
-            report && report.file ? h('div', { class: 'hint mono' }, report.file) : null
+            report && report.file ? h('div', { class: 'hint mono' }, report.file) : null,
+            h('div', { class: 'hint' }, '')
           )
         )
       );
       return;
     }
 
+    visible = PAGE;
+    query = search.value || '';
+    drawList();
+
     const days = (report.days || []).filter((day) => day.date !== 'unknown');
-    const recent = days.slice(0, 21).reverse();
-    const peak = Math.max(1, ...recent.map((day) => day.count));
+    const peak = Math.max(1, ...days.map((day) => day.count));
     const top = report.channels && report.channels[0];
     const chart =
-      recent.length &&
+      days.length &&
       h(
         'div',
         { class: 'watched-days' },
-        ...recent.map((day) =>
+        ...days.slice().reverse().map((day) =>
           h(
             'div',
             { class: 'watched-day', title: `${day.date} · ${day.count} video${day.count === 1 ? '' : 's'}` },
@@ -167,46 +330,6 @@ export function render(host) {
         )
       );
 
-    const rows = (report.entries || []).slice(0, 60).map((entry) => {
-      const span = spanAt(spans, entry.at);
-      const where = span && !span.gap ? span.kind : 'unknown';
-      return h(
-        'tr',
-        null,
-        h('td', { class: 'mono' }, whenText(entry)),
-        h(
-          'td',
-          null,
-          entry.url
-            ? h(
-                'button',
-                {
-                  class: 'watch-link',
-                  title: 'Open on YouTube',
-                  onclick: () => {
-                    api.openExternal(entry.url).catch((error) => toast(error.message, 'error'));
-                  },
-                },
-                entry.title
-              )
-            : h('span', null, entry.title),
-          entry.removed ? h('div', { class: 'hint' }, 'no longer available') : null
-        ),
-        h('td', null, entry.channel || '—'),
-        h(
-          'td',
-          null,
-          span
-            ? h(
-                'span',
-                { class: `badge ${where === 'sky' ? 'online' : where === 'tv' ? 'unknown' : 'offline'}` },
-                where === 'sky' ? 'Sky' : where === 'tv' ? 'Fire TV' : KIND_LABEL[where] || '—'
-              )
-            : h('span', { class: 'hint' }, 'not logged')
-        )
-      );
-    });
-
     const health = healthReport && healthReport.headline ? healthReport : null;
     const healthBadge = health && health.level === 'ok' ? 'online' : health && health.level === 'warn' ? 'unknown' : 'offline';
     const banner = health
@@ -219,7 +342,11 @@ export function render(host) {
             h(
               'div',
               { class: 'watched-health-head' },
-              h('span', { class: `badge ${healthBadge}` }, health.level === 'ok' ? 'recording' : health.level === 'warn' ? 'check' : 'unknown'),
+              h(
+                'span',
+                { class: `badge ${healthBadge}` },
+                health.level === 'ok' ? 'recording' : health.level === 'warn' ? 'check' : 'unknown'
+              ),
               h('strong', null, health.headline)
             ),
             h('div', { class: 'hint' }, health.detail)
@@ -246,6 +373,7 @@ export function render(host) {
         ),
         tile('Top channel', top ? top.name : '—', top ? `${top.count} videos` : 'no channel names in the export')
       ),
+      searchPanel,
       chart
         ? h(
             'div',
@@ -253,43 +381,16 @@ export function render(host) {
             h(
               'div',
               { class: 'panel-head' },
-              h('h2', null, 'Videos per day'),
-              h('span', { class: 'hint' }, `Last ${recent.length} day${recent.length === 1 ? '' : 's'} with activity · peak ${peak}`)
+              h('h2', null, 'History · videos per day'),
+              h(
+                'span',
+                { class: 'hint' },
+                `Every day with activity · ${days.length} day${days.length === 1 ? '' : 's'} · peak ${peak}`
+              )
             ),
             h('div', { class: 'panel-body stack' }, chart)
           )
         : null,
-      h(
-        'div',
-        { class: 'panel' },
-        h(
-          'div',
-          { class: 'panel-head' },
-          h('h2', null, `Recent videos · ${report.count}`),
-          h('span', { class: 'hint' }, 'Newest first, straight from the export')
-        ),
-        h(
-          'div',
-          { class: 'panel-body', style: { padding: '0' } },
-          h(
-            'table',
-            { class: 'table' },
-            h(
-              'thead',
-              null,
-              h(
-                'tr',
-                null,
-                h('th', null, 'When'),
-                h('th', null, 'Video'),
-                h('th', null, 'Channel'),
-                h('th', null, 'Where')
-              )
-            ),
-            h('tbody', null, ...rows)
-          )
-        )
-      ),
       h(
         'div',
         { class: 'panel' },
@@ -352,12 +453,7 @@ export function render(host) {
               'div',
               { class: 'panel-body stack' },
               ...report.channels.map((channel) =>
-                h(
-                  'div',
-                  { class: 'kv' },
-                  h('span', null, channel.name),
-                  h('span', null, String(channel.count))
-                )
+                h('div', { class: 'kv' }, h('span', null, channel.name), h('span', null, String(channel.count)))
               )
             )
           )
@@ -370,6 +466,16 @@ export function render(host) {
     );
   }
 
+  search.addEventListener('input', () => {
+    query = search.value;
+    visible = PAGE;
+    drawList();
+  });
+  moreButton.addEventListener('click', () => {
+    visible += PAGE;
+    drawList();
+  });
+  findButton.addEventListener('click', openWatchedFinder);
   readButton.addEventListener('click', () => load());
   folder.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return;
@@ -390,7 +496,11 @@ export function render(host) {
         'div',
         null,
         h('h1', { class: 'page-title' }, 'Watched'),
-        h('div', { class: 'page-sub' }, 'YouTube watch history from a Google Takeout export — titles, channels, times and a daily count')
+        h(
+          'div',
+          { class: 'page-sub' },
+          'YouTube watch history from a Google Takeout export — the whole list, day by day, with a search and a daily history'
+        )
       )
     ),
     h(
@@ -400,7 +510,7 @@ export function render(host) {
         'div',
         { class: 'panel-head' },
         h('h2', null, 'Export folder'),
-        h('span', { class: 'hint' }, 'Read-only')
+        h('span', { class: 'hint' }, 'Read-only · found from the nav bar too')
       ),
       h(
         'div',
@@ -418,6 +528,7 @@ export function render(host) {
           'div',
           { style: { display: 'flex', gap: '10px', 'align-items': 'center', 'flex-wrap': 'wrap' } },
           readButton,
+          findButton,
           status
         )
       )

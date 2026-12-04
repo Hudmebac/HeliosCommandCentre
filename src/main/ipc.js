@@ -10,7 +10,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { ipcMain, shell, BrowserWindow, clipboard } = require('electron');
+const { ipcMain, shell, BrowserWindow, clipboard, dialog } = require('electron');
 const windowManager = require('./window');
 const { saveScreenshot } = require('./screenshots');
 const watchHealth = require('./watchhealth');
@@ -370,6 +370,7 @@ function createIpcLayer(container) {
       if (typeof payload.givenergyTab === 'string') state.ui.givenergyTab = payload.givenergyTab.slice(0, 20);
       if (typeof payload.wifiDir === 'string') state.ui.wifiDir = payload.wifiDir.trim().slice(0, 260);
       if (typeof payload.watchedDir === 'string') state.ui.watchedDir = payload.watchedDir.trim().slice(0, 260);
+      if (typeof payload.watchedPublishDir === 'string') state.ui.watchedPublishDir = payload.watchedPublishDir.trim().slice(0, 260);
       if (typeof payload.skyHost === 'string') state.ui.skyHost = payload.skyHost.trim().slice(0, 120);
     }, 'ui-update').state.ui;
   }));
@@ -1230,6 +1231,39 @@ function createIpcLayer(container) {
   expose('helios:youtube:history', guard('app.read', async (payload) => {
     const state = store.get();
     return watchedLog.read({ dir: payload.dir || state.ui.watchedDir });
+  }));
+
+  /* Folder search: find the export instead of typing a path. */
+  expose('helios:youtube:folders', guard('app.read', async (payload) =>
+    watchedLog.searchFolders(payload || {})));
+
+  /* Publish the whole list and a readable history page into a folder the owner
+     defines, then read both files back to confirm the write. */
+  expose('helios:youtube:publish', guard('app.read', async (payload) => {
+    const state = store.get();
+    const dir = String((payload && payload.dir) || state.ui.watchedPublishDir || '').trim();
+    const result = watchedLog.publish({ dir, source: (payload && payload.source) || state.ui.watchedDir });
+    if (result.ok && dir && dir !== state.ui.watchedPublishDir) {
+      updateState((next) => { next.ui.watchedPublishDir = dir.slice(0, 260); }, 'watched-publish');
+    }
+    audit.append({
+      role: auth.role(),
+      action: 'watched.publish',
+      target: dir || 'none',
+      result: result.ok ? 'ok' : 'failed',
+      detail: { count: result.count, days: result.days, verified: result.verified, error: result.error || undefined },
+    });
+    return result;
+  }));
+
+  /* Native folder picker for the publish folder. */
+  expose('helios:watched:choose', guard('app.read', async () => {
+    const parent = (getWindows() || [])[0] || BrowserWindow.getFocusedWindow();
+    const picked = parent
+      ? await dialog.showOpenDialog(parent, { title: 'Choose a folder', properties: ['openDirectory', 'createDirectory'] })
+      : await dialog.showOpenDialog({ title: 'Choose a folder', properties: ['openDirectory', 'createDirectory'] });
+    if (picked.canceled || !picked.filePaths.length) return { ok: false, canceled: true };
+    return { ok: true, dir: picked.filePaths[0] };
   }));
 
   /* "On the Sky input" is the Fire TV's front window plus the puck's

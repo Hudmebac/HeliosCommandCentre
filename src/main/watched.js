@@ -11,14 +11,18 @@
  * looked in rather than a failure.
  */
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const FILE_PATTERN = /^watch-history.*\.(html|json)$/i;
 const MAX_FILE_BYTES = 150 * 1024 * 1024;
 const MAX_DEPTH = 6;
 const MAX_ENTRIES = 20000;
-const RECENT_LIMIT = 400;
 const DAYS_LIMIT = 60;
+const SEARCH_DEPTH = 4;
+const SEARCH_MS = 6000;
+const SEARCH_LIMIT = 50;
+const SKIP_DIRS = /^(\.|\$recycle|system volume|appdata$|node_modules$|windows$|program files|programdata|onedrivetemp)/i;
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 const MONTHS = {
@@ -134,7 +138,7 @@ function parseWatchHistoryHtml(text) {
     if (!/^watched\b/i.test(stripTags(parts[0]))) continue;
     const anchors = [...String(parts[0] || '').matchAll(/<a href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)];
     const url = anchors.length ? decodeEntities(anchors[0][1]) : '';
-    const title = anchors.length ? stripTags(anchors[0][2]) : stripTags(parts[0]).replace(/^Watched\s+/i, '');
+    const title = stripTags(anchors.length ? anchors[0][2] : parts[0]).replace(/^Watched\s+/i, '');
     /* A cell without a channel goes straight to the date, so a line holding a
        time is a date, not a channel name. */
     const looksLikeWhen = (text) => /\b\d{1,2}:\d{2}:\d{2}\b/.test(text);
@@ -215,13 +219,135 @@ function summarise(entries, now) {
   const today = days.find((day) => day.date === todayKey);
   return {
     count: sorted.length,
-    entries: sorted.slice(0, RECENT_LIMIT),
+    entries: sorted,
     days,
     channels,
     todayCount: today ? today.count : 0,
     firstAt: sorted.length ? sorted[sorted.length - 1].at : '',
     lastAt: sorted.length ? sorted[0].at : '',
   };
+}
+
+/* Is there a watch export in this folder or a few below it? */
+function hasExport(dir, depth) {
+  if (depth > 3) return false;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    if (entry.isFile() && FILE_PATTERN.test(entry.name)) return true;
+    if (entry.isDirectory() && !/^\./.test(entry.name) && hasExport(path.join(dir, entry.name), depth + 1)) return true;
+  }
+  return false;
+}
+
+/* Search folders for a watch export instead of typing a path: the owner's home
+   folder is walked a few levels deep, folders that hold watch-history.html or
+   .json are listed, and a typed query narrows the list. Bounded in time so a
+   huge or cloud-synced folder cannot hang the call. */
+function searchFolders(request) {
+  const opts = request || {};
+  const home = os.homedir();
+  const root = String(opts.root || home).trim() || home;
+  const query = String(opts.query || '').trim().toLowerCase();
+  const limit = Math.min(100, Math.max(5, Number(opts.limit) || SEARCH_LIMIT));
+  const deadline = Date.now() + SEARCH_MS;
+  const folders = [];
+  let scanned = 0;
+  let stopped = false;
+
+  const match = (dir, name) =>
+    !query || name.toLowerCase().includes(query) || dir.toLowerCase().includes(query);
+
+  const walk = (dir, depth) => {
+    if (depth > SEARCH_DEPTH || folders.length >= limit || stopped) return;
+    if (Date.now() > deadline) {
+      stopped = true;
+      return;
+    }
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (folders.length >= limit || stopped) return;
+      if (!entry.isDirectory() || SKIP_DIRS.test(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      scanned += 1;
+      if (!hasExport(full, 0)) {
+        walk(full, depth + 1);
+        continue;
+      }
+      if (!match(full, entry.name)) continue;
+      let modifiedAt = null;
+      try {
+        modifiedAt = fs.statSync(full).mtime.toISOString();
+      } catch {
+        /* a folder that cannot be stat'ed is still a result */
+      }
+      folders.push({ path: full, name: entry.name, parent: path.basename(dir) || dir, modifiedAt });
+    }
+  };
+
+  walk(root, 0);
+  return {
+    ok: true,
+    root,
+    query,
+    folders,
+    count: folders.length,
+    scanned,
+    truncated: folders.length >= limit || stopped,
+  };
+}
+
+function escapeHtml(text) {
+  return String(text === undefined || text === null ? '' : text).replace(/[&<>"']/g, (ch) =>
+    ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;'
+  );
+}
+
+function publishHtml(list) {
+  const rows = list.entries
+    .map(
+      (entry) =>
+        `<tr><td class="when">${escapeHtml(entry.when)}</td><td>${escapeHtml(entry.title)}</td>` +
+        `<td>${escapeHtml(entry.channel)}</td><td>${escapeHtml(entry.day)}</td></tr>`
+    )
+    .join('\n');
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Helios watch list</title>
+<style>
+body { font-family: 'Segoe UI', system-ui, sans-serif; margin: 24px; color: #1c2430; background: #f6f8fb; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+p.hint { color: #5a6675; margin: 0 0 18px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; background: #fff; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #e6ebf2; vertical-align: top; }
+th { background: #eef3f9; }
+td.when { white-space: nowrap; color: #4a5563; }
+</style>
+</head>
+<body>
+<h1>Helios watch list</h1>
+<p class="hint">${escapeHtml(list.count)} videos over ${escapeHtml(list.days.length)} days · generated ${escapeHtml(list.generatedAt)} from ${escapeHtml(list.source)}</p>
+<table>
+<thead><tr><th>When</th><th>Video</th><th>Channel</th><th>Day</th></tr></thead>
+<tbody>
+${rows}
+</tbody>
+</table>
+</body>
+</html>
+`;
 }
 
 function findExport(folder) {
@@ -351,12 +477,101 @@ function createWatched(options) {
     });
   }
 
-  return { read, FILE_PATTERN, MAX_ENTRIES };
+  /* Write the whole list and a readable history page into a folder the owner
+     picked. The export folder is only ever read; the two files are read back
+     after writing so a publish that failed is reported, not assumed. */
+  function publish(request) {
+    const opts = request || {};
+    const dir = String(opts.dir || '').trim();
+    const base = {
+      ok: false,
+      dir,
+      error: '',
+      hint: '',
+      count: 0,
+      days: 0,
+      files: {},
+      verified: false,
+      at: new Date().toISOString(),
+    };
+    if (!dir) {
+      return Object.assign(base, {
+        error: 'No publish folder is set.',
+        hint: 'Choose a folder, or pick one with the button.',
+      });
+    }
+    let stat;
+    try {
+      stat = fs.statSync(dir);
+    } catch {
+      return Object.assign(base, { error: `${dir} does not exist.` });
+    }
+    if (!stat.isDirectory()) return Object.assign(base, { error: `${dir} is not a folder.` });
+    const report = read({ dir: opts.source });
+    if (!report.ok) {
+      return Object.assign(base, { error: report.error || 'There is no watch export to publish.', hint: report.hint || '' });
+    }
+    const entries = report.entries.map((entry) => ({
+      title: entry.title,
+      channel: entry.channel,
+      at: entry.at,
+      url: entry.url,
+      videoId: entry.videoId,
+      removed: entry.removed,
+      when: entry.at ? new Date(entry.at).toLocaleString('en-GB') : entry.text,
+      day: localDay(entry.at) || 'unknown',
+    }));
+    const list = {
+      generatedAt: base.at,
+      source: report.file,
+      format: report.format,
+      count: entries.length,
+      days: report.days,
+      channels: report.channels,
+      entries,
+    };
+    const jsonFile = path.join(dir, 'watched-list.json');
+    const htmlFile = path.join(dir, 'watched-list.html');
+    try {
+      fs.writeFileSync(jsonFile, JSON.stringify(list, null, 2), 'utf8');
+      fs.writeFileSync(htmlFile, publishHtml(list), 'utf8');
+    } catch (error) {
+      return Object.assign(base, { error: `Could not write into ${dir}: ${error.message}` });
+    }
+    /* Read both files back: a write that cannot be read back is reported. */
+    let verified = false;
+    try {
+      const written = JSON.parse(fs.readFileSync(jsonFile, 'utf8'));
+      const page = fs.readFileSync(htmlFile, 'utf8');
+      verified =
+        written.count === entries.length &&
+        entries.length > 0 &&
+        page.includes('Helios watch list') &&
+        page.includes(escapeHtml(entries[0].title));
+    } catch (error) {
+      return Object.assign(base, { error: `Wrote the files but could not read them back: ${error.message}` });
+    }
+    log(`watched: published ${entries.length} entries to ${dir}`);
+    return Object.assign(base, {
+      ok: verified,
+      count: entries.length,
+      days: report.days.length,
+      files: { json: jsonFile, html: htmlFile },
+      verified,
+      error: verified ? '' : 'The files were written but did not read back as expected.',
+    });
+  }
+
+  return { read, publish, searchFolders, FILE_PATTERN, MAX_ENTRIES };
 }
 
 module.exports = {
   createWatched,
   findExport,
+  hasExport,
+  searchFolders,
+  publishHtml,
+  escapeHtml,
   parseWatchHistoryHtml,
   parseWatchHistoryJson,
   parseWhenText,

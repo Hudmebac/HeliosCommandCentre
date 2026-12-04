@@ -117,6 +117,9 @@ export const api = {
   },
   watched: {
     history: (dir) => call(bridge.watched.history(dir)),
+    folders: (options) => call(bridge.watched.folders(options)),
+    publish: (payload) => call(bridge.watched.publish(payload)),
+    choose: () => call(bridge.watched.choose()),
     health: () => call(bridge.watched.health()),
   },
   sky: {

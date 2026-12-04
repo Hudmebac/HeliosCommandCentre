@@ -286,6 +286,38 @@ button {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
+.nav-sub {
+  padding: 6px 11px 6px 37px;
+  font-size: 12px;
+}
+
+.app-shell.collapsed .nav-sub {
+  padding: 8px 0;
+  font-size: 0;
+}
+
+.watched-day-row th {
+  background: var(--surface-hover);
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  text-align: left;
+}
+
+.watched-search {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.watched-search input {
+  flex: 1;
+  min-width: 190px;
+}
+
 .nav-glyph {
   width: 18px;
   text-align: center;

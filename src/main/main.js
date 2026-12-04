@@ -567,6 +567,61 @@ async function runSmokeTest(window, container) {
       Boolean(watchedPage && !watchedPage.error && watchedPage.title === 'Watched' && watchedPage.hasReadButton && !watchedPage.errors.length),
       JSON.stringify(watchedPage).slice(0, 280)
     );
+    /* A throwaway export and output folder: the folder search and the publish
+       are exercised end to end, including the read-back of both files. */
+    const watchedFolders = await (async () => {
+      const fsx = require('node:fs');
+      const osx = require('node:os');
+      const source = fsx.mkdtempSync(path.join(osx.tmpdir(), 'helios-watch-src-'));
+      const out = fsx.mkdtempSync(path.join(osx.tmpdir(), 'helios-watch-out-'));
+      const history = path.join(source, 'Takeout', 'YouTube and YouTube Music', 'history');
+      fsx.mkdirSync(history, { recursive: true });
+      fsx.writeFileSync(
+        path.join(history, 'watch-history.html'),
+        '<html><body><div class="content-cell"><a href="https://www.youtube.com/watch?v=smoke12345">Watched Smoke Test Video</a><br>Smoke Channel<br>4 Dec 2026, 19:31:59 GMT<br></div></body></html>',
+        'utf8'
+      );
+      const found = await window.webContents.executeJavaScript(
+        `window.helios.watched.folders(${JSON.stringify({ root: source, query: '' })})`
+      );
+      const published = await window.webContents.executeJavaScript(
+        `window.helios.watched.publish(${JSON.stringify({ source, dir: out })})`
+      );
+      const listFile = path.join(out, 'watched-list.json');
+      const pageFile = path.join(out, 'watched-list.html');
+      let list = null;
+      let page = '';
+      try {
+        list = JSON.parse(fsx.readFileSync(listFile, 'utf8'));
+        page = fsx.readFileSync(pageFile, 'utf8');
+      } catch {
+        /* a missing file shows up as a failed check below */
+      }
+      fsx.rmSync(source, { recursive: true, force: true });
+      fsx.rmSync(out, { recursive: true, force: true });
+      return {
+        folders: found && Array.isArray(found.folders) ? found.folders.length : -1,
+        foundPath: found && found.folders && found.folders[0] ? found.folders[0].path : '',
+        ok: Boolean(published && published.ok),
+        verified: Boolean(published && published.verified),
+        count: (published && published.count) || 0,
+        written: list && list.count,
+        pageOk: /Smoke Test Video/.test(page),
+        error: (published && published.error) || '',
+      };
+    })();
+    add(
+      'Watched folder search finds the export and publish reads back',
+      Boolean(
+        watchedFolders.folders === 1 &&
+          watchedFolders.ok &&
+          watchedFolders.verified &&
+          watchedFolders.count === 1 &&
+          watchedFolders.written === 1 &&
+          watchedFolders.pageOk
+      ),
+      JSON.stringify(watchedFolders).slice(0, 320)
+    );
     add('shell mounted', dom.hasSidebar && dom.hasCanvas, dom.bodyText.replace(/\s+/g, ' '));
     const stub = require('node:http').createServer((req, res) => {
       if (req.url === '/api/status') {
