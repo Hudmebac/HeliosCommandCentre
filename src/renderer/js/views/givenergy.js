@@ -162,8 +162,8 @@ export function render(host, app) {
   let suppliers = null;
   let suppliersTried = false;
   let supplierListFor = '';
-  /* Set when the day was priced from the LAN total instead of the flows. */
-  let estimateUsed = false;
+  /* Set while the kWh is typed by hand because the cloud cannot be read. */
+  let manualKwh = false;
   let evPowerDraft = '';
   let evSessionDraft = '';
 
@@ -973,52 +973,6 @@ export function render(host, app) {
     return true;
   }
 
-  const minutesOf = (clock) => {
-    const found = String(clock || '').match(/^(\d{1,2}):(\d{2})$/);
-    if (!found) return null;
-    return Number(found[1]) * 60 + Number(found[2]);
-  };
-
-  /** The LAN inverter holds today's totals, not the split: price the day by
-      sharing the total over the slots in proportion to their hours. This is
-      an estimate, and it says so; the half-hourly read makes it exact. */
-  function estimateFromLocal() {
-    if (!latest || !latest.ok) return false;
-    const day = new Date().toISOString().slice(0, 10);
-    if (tariff.from !== day || tariff.to !== day) return false;
-    const today = latest.today || {};
-    const spread = (slots, total) => {
-      const spans = slots.map((slot) => {
-        const from = slot.from ? minutesOf(slot.from) : 0;
-        const to = slot.to ? minutesOf(slot.to) : 0;
-        if (from === null || to === null) return null;
-        return from === to ? 1440 : (to - from + 1440) % 1440;
-      });
-      if (spans.some((span) => !span)) return false;
-      const whole = spans.reduce((sum, span) => sum + span, 0);
-      if (!whole) return false;
-      slots.forEach((slot, index) => {
-        slot.kwh = String(((Number(total) * spans[index]) / whole).toFixed(2));
-      });
-      return true;
-    };
-    const imported = today.gridImport;
-    if (imported === undefined || imported === null) return false;
-    if (!spread(tariff.import, imported)) return false;
-    const exported = today.gridExport;
-    if (exported !== undefined && exported !== null) spread(tariff.export, exported);
-    return true;
-  }
-
-  async function estimateDay() {
-    if (!estimateFromLocal()) {
-      toast('The inverter has no today totals to estimate from.', 'error');
-      return;
-    }
-    estimateUsed = true;
-    await calculateTariff();
-  }
-
   async function calculateTariff() {
     const unread = () => tariff.import.some(
       (slot) => slot.kwh === undefined || slot.kwh === null || String(slot.kwh).trim() === ''
@@ -1037,24 +991,18 @@ export function render(host, app) {
       if (unread()) {
         const spent = allowanceSpent();
         if (spent) {
-          /* A spent allowance cannot succeed, so the read is not attempted:
-             today is estimated from the LAN totals instead. */
-          if (!estimateFromLocal()) {
-            toast(
-              `The cloud allowance is spent until ${allowanceClock(spent)}, and the inverter has no today totals yet. Try again after ${allowanceClock(spent)}.`,
-              'error'
-            );
-            return;
-          }
-          estimateUsed = true;
+          /* A spent allowance cannot succeed: the kWh is typed instead, so
+             nothing is guessed and the slots stay the user's. */
+          manualKwh = true;
           toast(
-            'Estimated from the LAN totals, split by each slot’s hours. The half-hourly read makes it exact after the allowance resets.',
-            'ok'
+            `The cloud allowance is spent until ${allowanceClock(spent)}, so the split is not read. Type today’s kWh in each slot; the half-hourly read replaces them after the reset.`,
+            'error'
           );
-        } else {
-          await useFlows();
+          draw();
           return;
         }
+        await useFlows();
+        return;
       }
     }
     try {
@@ -1083,7 +1031,7 @@ export function render(host, app) {
       return;
     }
     try {
-      estimateUsed = false;
+      manualKwh = false;
       const usage = await api.givenergy.flows({
         from: tariff.from,
         to: tariff.to,
@@ -1210,7 +1158,18 @@ export function render(host, app) {
         input(slot, kind, index, 'from', { type: 'time', title: 'Time from' }),
         input(slot, kind, index, 'to', { type: 'time', title: 'Time to' }),
         input(slot, kind, index, 'pencePerKwh', { type: 'number', min: 0, step: 0.01, title: 'Price per kWh' }),
-        h('span', { class: 'mono', style: { 'align-self': 'center' }, title: 'Usage read from the inverter' }, kwhText(slot)),
+        manualKwh
+          ? input(slot, kind, index, 'kwh', {
+              type: 'number',
+              min: 0,
+              step: 0.01,
+              title: 'Usage in this slot, kWh — typed until the cloud can be read',
+            })
+          : h(
+              'span',
+              { class: 'mono', style: { 'align-self': 'center' }, title: 'Usage read from the inverter' },
+              kwhText(slot)
+            ),
         h('button', { class: 'ghost', title: 'Remove this slot', onclick: () => removeSlot(kind, index) }, '✕')
       );
     /* A fresh node per direction: the same node cannot sit in two places. */
@@ -1235,7 +1194,9 @@ export function render(host, app) {
       h(
         'div',
         { class: 'hint' },
-        'Each slot has a name, the times it covers and its price per kWh. The kWh is read from the inverter — the half-hourly flows, or today’s readings in an all-day slot — never typed. Empty times mean all day.'
+        manualKwh
+          ? 'The kWh is typed for now because the cloud allowance is spent: enter what each slot used, then Calculate cost. The half-hourly read replaces it after the reset.'
+          : 'Each slot has a name, the times it covers and its price per kWh. The kWh is read from the inverter — the half-hourly flows, or today’s readings in an all-day slot. Empty times mean all day.'
       ),
       columnHead(),
       ...tariff[kind].map((slot, index) => slotRow(kind, index, slot)),
@@ -1572,7 +1533,7 @@ export function render(host, app) {
                   { class: 'hint' },
                   `The cloud allowance is spent until ${allowanceClock(
                     allowanceSpent()
-                  )}: today’s usage is estimated from the local totals, and the half-hourly read after the reset makes it exact.`
+                  )}: the split by slot is not read, so type today’s kWh in each slot by hand; the half-hourly read replaces them after the reset.`
                 )
               : null,
             h(
@@ -1598,7 +1559,17 @@ export function render(host, app) {
                 `Use today’s readings${todayKnown ? ` (${today.gridImport || 0} in, ${today.gridExport || 0} out kWh)` : ''}`
               ),
               allowanceSpent()
-                ? h('button', { class: 'ghost', onclick: () => estimateDay() }, 'Estimate today from the LAN')
+                ? h(
+                    'button',
+                    {
+                      class: 'ghost',
+                      onclick: () => {
+                        manualKwh = !manualKwh;
+                        draw();
+                      },
+                    },
+                    manualKwh ? 'Done entering kWh' : 'Enter the kWh by hand'
+                  )
                 : null,
               h('button', { class: 'ghost', onclick: () => useFlows() }, 'Use half-hourly flows'),
               h('span', { class: 'hint' }, 'flows cost 1 call'),
@@ -1614,23 +1585,12 @@ export function render(host, app) {
               h(
                 'div',
                 { class: 'stats' },
-                stat(
-                  'Total',
-                  `£${result.totalPounds.toFixed(2)}`,
-                  `${result.days} day${result.days === 1 ? '' : 's'}${estimateUsed ? ' · estimate' : ''}`
-                ),
+                stat('Total', `£${result.totalPounds.toFixed(2)}`, `${result.days} day${result.days === 1 ? '' : 's'}`),
                 stat('Import', `£${(result.importPence / 100).toFixed(2)}`, `${result.importedKwh} kWh`),
                 stat('Export credit', `−£${(result.exportPence / 100).toFixed(2)}`, `${result.exportedKwh} kWh`),
                 stat('Standing', `£${(result.standingPence / 100).toFixed(2)}`, `${result.days} day${result.days === 1 ? '' : 's'}`),
                 stat('Effective', `${result.effectivePencePerKwh}p`, 'per kWh imported')
               ),
-              estimateUsed
-                ? h(
-                    'div',
-                    { class: 'hint' },
-                    'Estimated: the day’s total from the inverter, shared over the slots in proportion to their hours. The half-hourly read gives the real split once the allowance resets.'
-                  )
-                : null,
               report('Import at each rate', result.importLines, 'Nothing was read for these slots yet.', 'Cost'),
               report('Export at each rate', result.exportLines, 'No export slot: nothing is credited.', 'Value'),
               h(
